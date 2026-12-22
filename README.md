@@ -1,29 +1,89 @@
-# Light Shows
+# Govee Light Shows
 
-A local web app for synced Govee light shows. Put your lights in **groups**. Each group has:
+Govee Light Shows is a local web app that runs scene playlists across groups of Govee lights.
+For example, a net light can play a holiday scene while permanent lights and icicles show
+the colors you set for that scene.
 
-- A **lead light** that plays the scenes in a playlist: your DIY scenes or Govee's built-in scenes.
-- **Follower lights** that show the colors you pick for each scene. Segmented lights, such as
-  icicles and permanent lights, show the colors as stripes. Other lights show the first color.
+- The **lead light** plays built-in Govee scenes or scenes you create in Govee Home (DIY scenes).
+- Optional **follower lights** show colors or effects you choose, or play a scene of their own.
 
-Each light can be in only one group. Groups run at the same time and independently.
+Each light can be in only one group. Groups can run independently at the same time.
 
-The Govee API can't report which scene a Govee app playlist is playing, so this app runs the
-playlist itself. Stop the Govee app playlist on each lead light. Keep only the on/off schedule.
+## Quick start on macOS
 
-## Start
+### Requirements
 
-```bash
-python3 app.py
-```
+- A Mac with [Python](https://www.python.org/downloads/macos/) 3.9 or later,
+  [Git](https://git-scm.com/install/mac), and a web browser. Run `python3 --version` and
+  `git --version` in Terminal to check the installations. The basic app needs no Python packages.
+- A Govee Home account with at least one light that supports power and scene control through
+  the Govee API. A follower must support power control and either whole-light or segment
+  color control. The app lists compatible lights from the account.
+- Internet access on the Mac and a Govee API key for the account that owns the lights.
+  You do not need LAN Control for basic playback.
 
-Open <http://127.0.0.1:8787>. No packages are needed (Python 3.9+).
+### Set up your Govee API key
 
-The app reads `GOVEE_API_KEY` from `~/.env`.
+The key lets the app find your lights and send commands through Govee's cloud service.
 
-To use the app from a phone on your home network, run `python3 app.py --host 0.0.0.0`
-and open `http://<your-mac-name>.local:8787`. The app has no login, so don't expose it
-to the internet.
+1. If you do not have a key, open **Govee Home → My Profile → Settings → Apply for API Key**.
+   Submit the form. Govee sends the key to your account email address. See
+   [Govee's API key instructions](https://developer.govee.com/reference/apply-you-govee-api-key).
+   A new key replaces the previous key for the account.
+2. Open or create the plain-text file `~/.env` on the Mac that will run the app. Add this
+   line and replace the example value with your key. If `GOVEE_API_KEY` is already in
+   the file, update that line instead of adding a second entry.
+
+   ```dotenv
+   GOVEE_API_KEY=replace_with_your_key
+   ```
+
+The app reads the file in your **home directory**, not a `.env` file in the repository or
+a shell environment variable. Keep the key out of Git.
+
+### Start the app
+
+1. Run these commands in Terminal from the directory where you want to put the repository:
+
+   ```bash
+   git clone https://github.com/DanWahlin/govee-app.git
+   cd govee-app
+   python3 app.py
+   ```
+
+2. Leave Terminal running and open <http://127.0.0.1:8787> in your browser. A new
+   installation shows **Create your first group**.
+
+### Run your first show
+
+1. Stop any playlist that Govee Home runs on the lead light. If you want this app to
+   follow the light's on/off schedule, keep that schedule in Govee Home.
+2. Select **New group**. Name the group, pick a lead light and any follower lights,
+   then select **Create group**.
+3. In **Playlist**, select a scene and select **Add**. To change the follower colors,
+   select **Edit** on that item and then select **Save**.
+4. Select **Start show** to play the playlist on your lights. Select **Stop & lights off**
+   to stop playback and turn off the group. Press **Ctrl+C** in Terminal to close the app.
+
+The app creates `config.json` in the repository folder to store groups and playlists.
+It stores lights by device ID, so a name change in Govee Home does not break a group.
+Git ignores `config.json` and the `captures/` directory.
+
+### Troubleshooting
+
+- **Missing or rejected key:** Check the `GOVEE_API_KEY` line in `~/.env` and restart the app.
+- **Port 8787 is in use:** Run `python3 app.py --port 8788` and open <http://127.0.0.1:8788>.
+- **A light is missing:** Check that the light is in the account that issued the key and that
+  it supports the required controls. Restart the app after you add a light in Govee Home.
+
+### Optional: open the app on a phone
+
+The app has no login. Anyone who can reach the app can control the lights and view
+saved captures. Do not expose the port to the internet.
+
+On a trusted home network, run `python3 app.py --host 0.0.0.0` instead of the default
+start command. On a phone on the same network, open `http://<mac-local-ip>:8787`.
+Replace `<mac-local-ip>` with the Mac's local IP address.
 
 ## Features
 
@@ -40,18 +100,21 @@ to the internet.
   brightness. Change the colors if necessary, then select **Save**. The photo stays in the browser.
 - While a show plays, the app keeps the Mac awake (`caffeinate -i`).
 
-Changes are saved to `config.json`. Lights are saved by device ID, so renaming a light in the
-Govee app doesn't break a group.
+## GIF, video, and camera setup
 
-## Follower animation prototype
-
-Install the optional packages with Python 3.12 or later and start the app in that environment:
+To analyze a GIF, video, or camera recording, install the optional Pillow and PyAV packages.
+Use Python 3.12 or later for these packages. Run `python3 --version` to check the version.
+If the app is running, stop it. Run these commands in Terminal from the repository folder:
 
 ```bash
-python3.13 -m venv .venv
+python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-animation.txt
 .venv/bin/python app.py
 ```
+
+For camera capture, open the app on the Mac at <http://127.0.0.1:8787> and allow
+camera access when the browser asks. The optional packages are not required for
+photo color selection or built-in LAN effects.
 
 ## Follower scenes
 
@@ -77,7 +140,8 @@ playlist item starts, the app turns on the light's segment mode over the local n
 sends about 10 frames a second, using the item's colors. When the item ends or the show stops,
 the app turns segment mode off so the light returns to normal control.
 
-Enable **LAN Control** for the light in Govee Home, and keep the Mac on the same network.
+For local area network (LAN) effects, enable **LAN Control** for the light in Govee Home
+and connect the Mac and the light to the same network.
 If the app can't find the light, it uses fixed colors and reports why under **Activity**.
 Segment mode works on the Ramada permanent lights (H706A). On the Ramada icicles (H80D1), it
 lights only the first 30 or so strands, so icicles get slower **block effects** instead:
@@ -134,8 +198,8 @@ saved videos exist, **Use saved videos** is selected, and each item with a video
 the `captures` folder again and shows the same review. An item with no saved video shows "No saved
 video for this item." The color timeline for LAN playback stays as recorded.
 A follower shows one color per segment, so it shows only as many colors as it has segments.
-Through the cloud, each different color is one request, and Govee allows 9 requests per light per
-minute, so many colors make the colors change more slowly.
+Through the cloud, each different color takes one request. The app limits requests to
+nine per light per minute, so a large palette can take longer to appear.
 
 Select **Preview** or drag the timeline to review the colors. Change the **Whole light**,
 **Left**, **Center**, or **Right** cue, as needed. The detected palette can include short
@@ -144,8 +208,8 @@ the results. The preview does not send any light commands.
 
 The light preview shows what the app sends to each light: fixed colors, a LAN timeline, a
 follower's own Govee scene, or a LAN effect (animated on screen). It shows the app's output,
-not live readings from the lights. To animate a real light, set a LAN effect on a playlist
-item in **Edit → Follower lights**.
+not live readings from the lights. To use a LAN effect, select it in **Settings → Follower lights**
+or override the group setting in **Edit → Follower lights** on a playlist item.
 
 To try output on real lights, enable **LAN Control** for each follower in Govee Home.
 Select **Play on followers over LAN** and **Save**. Then select the scene under **Now playing**
