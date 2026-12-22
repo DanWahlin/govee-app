@@ -341,22 +341,31 @@ function renderSweepParts(className, count) {
 
 async function renderSceneOptions(g) {
   const select = $("#add-scene");
-  if (select.dataset.leader === g.leader.id) return;
+  const existing = new Set(g.playlist.map(sceneKey));
+  const key = JSON.stringify([g.leader.id, [...existing].sort()]);
+  if (select.dataset.key === key) return;
+  const sameLeader = select.dataset.leader === g.leader.id;
+  select.dataset.key = key;
   select.dataset.leader = g.leader.id;
-  select.innerHTML = "<option>Loading scenes…</option>";
-  $("#btn-add").disabled = true;
+  if (!sameLeader) {
+    select.innerHTML = "<option>Loading scenes…</option>";
+    $("#btn-add").disabled = true;
+  }
   try {
     const scenes = await scenesFor(g.leader.id);
-    if (select.dataset.leader !== g.leader.id) return;
-    const opt = (s, i) => `<option value="${i}">${escapeHtml(s.name)}</option>`;
+    if (select.dataset.key !== key) return;
+    const selected = select.value;
+    const opt = (s, i) => `<option value="${i}">${escapeHtml(s.name)}${existing.has(sceneKey(s)) ? " (Already in playlist)" : ""}</option>`;
     const diy = scenes.map((s, i) => [s, i]).filter(([s]) => s.kind === "diy");
     const builtIn = scenes.map((s, i) => [s, i]).filter(([s]) => s.kind !== "diy");
     select.innerHTML = !scenes.length ? "<option>No scenes available</option>" :
       (diy.length ? `<optgroup label="My DIY scenes">${diy.map(([s, i]) => opt(s, i)).join("")}</optgroup>` : "") +
       (builtIn.length ? `<optgroup label="Govee scenes">${builtIn.map(([s, i]) => opt(s, i)).join("")}</optgroup>` : "");
+    if (sameLeader && scenes[Number(selected)]) select.value = selected;
     $("#btn-add").disabled = !scenes.length;
   } catch (err) {
-    if (select.dataset.leader !== g.leader.id) return;
+    if (select.dataset.key !== key) return;
+    select.dataset.key = "";
     select.dataset.leader = "";
     select.innerHTML = "<option>Couldn't load scenes</option>";
   }
@@ -424,7 +433,7 @@ function renderPlaylist(g) {
     play.addEventListener("click", () => command("goto", { index: i }));
     const edit = row.querySelector(".act-edit");
     edit.setAttribute("aria-label", `Edit ${item.name}`);
-    edit.addEventListener("click", () => openEditor(i));
+    edit.addEventListener("click", () => openEditor(item, i));
     list.appendChild(row);
   });
   markCurrentScene(g);
@@ -562,16 +571,16 @@ function canDiscardEdits() {
   return !hasUnsavedEdits() || confirm(`Discard unsaved changes to "${editing.name}"?`);
 }
 
-function openEditor(index) {
-  const item = group().playlist[index];
+function openEditor(item, index = null) {
   editing = {
-    index, key: sceneKey(item), name: item.name, colors: [...item.colors], timeline: item.timeline ? structuredClone(item.timeline) : null,
+    index, item, leaderId: group().leader.id, name: item.name, colors: [...item.colors], timeline: item.timeline ? structuredClone(item.timeline) : null,
     lanPlayback: !!item.lan_playback, followerScenes: { ...item.follower_scenes },
     followerEffects: { ...item.follower_effects }, followerFixed: [...(item.follower_fixed || [])],
     length: item.length_seconds || null, position: 0,
   };
   editing.original = JSON.stringify(sceneEdits(editing));
   $("#editor-title").textContent = item.name;
+  $(".editor-hint").textContent = index === null ? "Save to add this scene." : "Save to apply scene edits.";
   $("#editor-feedback").hidden = true;
   buildEditor();
   editorDialog.showModal();
@@ -579,9 +588,10 @@ function openEditor(index) {
 }
 
 function updateEditor(g) {
-  const { index, key } = editing;
-  const item = g.playlist[index];
-  const changed = !item || sceneKey(item) !== key;
+  const { index, item } = editing;
+  const adding = index === null;
+  const changed = g.leader.id !== editing.leaderId ||
+    (!adding && (!g.playlist[index] || sceneKey(g.playlist[index]) !== sceneKey(item)));
   const fields = editorDialog.querySelector(".editor-fields");
   fields.disabled = !connected || changed;
   $(".act-save").disabled = fields.disabled || !!editing.analysis;
@@ -589,7 +599,8 @@ function updateEditor(g) {
     $("#item-info").textContent = "The playlist changed. Close this dialog and reopen the scene.";
     return;
   }
-  $("#item-info").textContent = `${item.kind === "diy" ? "DIY" : "Govee"} scene · ${index + 1} of ${g.playlist.length}`;
+  $("#item-info").textContent = adding ? "New scene · Not yet in the playlist"
+    : `${item.kind === "diy" ? "DIY" : "Govee"} scene · ${index + 1} of ${g.playlist.length}`;
   $(".act-up").disabled = index === 0;
   $(".act-down").disabled = index === g.playlist.length - 1;
   const length = fields.querySelector(".item-length select");
@@ -666,6 +677,11 @@ function buildEditor() {
     draw();
     colorsEl.lastElementChild.querySelector("input").focus();
   });
+  if (draft.index === null) {
+    editor.querySelector(".item-actions").hidden = true;
+    updateEditor(g);
+    return;
+  }
   const move = async (delta) => {
     const i = draft.index;
     const j = i + delta;
@@ -696,10 +712,16 @@ function buildEditor() {
 $(".act-save").addEventListener("click", async () => {
   const draft = editing;
   const playlist = clonePlaylist(group());
-  Object.assign(playlist[draft.index], sceneEdits(draft));
+  const adding = draft.index === null;
+  if (adding) {
+    playlist.push({ ...draft.item, ...sceneEdits(draft) });
+  } else {
+    Object.assign(playlist[draft.index], sceneEdits(draft));
+  }
   if (await savePlaylist(playlist) && editing === draft) {
+    if (adding) draft.index = playlist.length - 1;
     closeEditor();
-    feedback("Scene saved.");
+    feedback(adding ? "Scene added." : "Scene saved.");
   }
 });
 
@@ -725,7 +747,7 @@ function closeEditor() {
   const index = editing?.index;
   discardEditor();
   const list = $("#playlist");
-  const row = list.children[index] || list.lastElementChild;
+  const row = index === null ? null : list.children[index] || list.lastElementChild;
   (row?.querySelector(".act-edit") || $("#btn-add-scene")).focus();
 }
 
@@ -1472,7 +1494,8 @@ function buildMotionEditor(editor, draft) {
   status.textContent = draft.motionStatus || "";
   status.classList.toggle("error", !!draft.motionError);
   const cameraButton = panel.querySelector(".act-camera");
-  cameraButton.hidden = !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined";
+  // Camera capture starts a saved playlist item by index.
+  cameraButton.hidden = draft.index === null || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined";
   upload.disabled = cameraButton.disabled = !!draft.analysis;
   upload.addEventListener("click", () => input.click());
   cameraButton.addEventListener("click", () => openCamera(draft));
@@ -1872,21 +1895,23 @@ $("#btn-add-scene").addEventListener("click", (e) => {
   togglePanel(e.currentTarget, open);
   if (open) $("#add-scene").focus();
 });
+function closeAddPanel() {
+  togglePanel($("#btn-add-scene"), false);
+  $("#btn-add-scene").focus();
+}
+$("#btn-cancel-add").addEventListener("click", closeAddPanel);
 $("#btn-add").addEventListener("click", async () => {
   const g = group();
   const scenes = await scenesFor(g.leader.id);
   const scene = scenes[Number($("#add-scene").value)];
   if (!scene || selectedId !== g.id) return;
   if (g.playlist.some((p) => sceneKey(p) === sceneKey(scene)) &&
-      !confirm(`${scene.name} is already in the playlist. Add it again?`)) return;
-  if (!canDiscardEdits()) return;
-  const playlist = clonePlaylist(g);
-  playlist.push({ kind: scene.kind, name: scene.name, value: scene.value, enabled: true, colors: ["#FF0000", "#FFF0E0"] });
-  if (await savePlaylist(playlist) && selectedId === g.id) {
-    togglePanel($("#btn-add-scene"), false);
-    openEditor(playlist.length - 1);
-    feedback("Scene added.");
+      !confirm(`${scene.name} is already in the playlist. Add it again?`)) {
+    $("#add-scene").focus();
+    return;
   }
+  closeAddPanel();
+  openEditor({ kind: scene.kind, name: scene.name, value: scene.value, enabled: true, colors: ["#FF0000", "#FFF0E0"] });
 });
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -1914,8 +1939,7 @@ document.addEventListener("keydown", (e) => {
     $(".group-options").open = false;
     $(".group-options summary").focus();
   } else if (e.target.closest("#add-panel")) {
-    togglePanel($("#btn-add-scene"), false);
-    $("#btn-add-scene").focus();
+    closeAddPanel();
   }
 });
 window.addEventListener("beforeunload", (e) => {

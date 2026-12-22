@@ -10,7 +10,7 @@
     try { document.documentElement.dataset.theme = localStorage.getItem("theme") === "light" ? "light" : "dark"; }
     catch { document.documentElement.dataset.theme = "dark"; }
   </script>
-  <link rel="stylesheet" href="/app.css?v=28">
+  <link rel="stylesheet" href="/app.css?v=29">
 </head>
 <body>
   <header class="topbar">
@@ -121,7 +121,8 @@
       </div>
       <div id="add-panel" hidden>
         <select id="add-scene" class="select" aria-label="Scene to add"><option>Loading scenes…</option></select>
-        <button id="btn-add" class="btn btn-primary" disabled>Add</button>
+        <button id="btn-cancel-add" class="btn btn-quiet">Cancel</button>
+        <button id="btn-add" class="btn btn-primary" disabled>Next</button>
       </div>
       <ol id="playlist" class="playlist-list"></ol>
       <p id="playlist-empty" class="muted empty-list" hidden>Select <b>Add scene</b> to start your playlist.</p>
@@ -331,6 +332,6 @@
     </fieldset>
   </template>
 
-  <script src="/app.js?v=34"></script>
+  <script src="/app.js?v=36"></script>
 </body>
 </html>

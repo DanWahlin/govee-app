@@ -643,6 +643,8 @@ input[type=color]::-webkit-color-swatch { border: 1px solid var(--swatch-ring); 
   .select { font-size: 16px; }
 }
 @media (max-width: 540px) {
+  #add-panel { justify-content: flex-end; }
+  #add-scene { flex-basis: 100%; }
   .head-actions { gap: 4px; }
   .head-actions .btn, .color-actions .btn { padding: 0 8px; font-size: 13px; }
   #btn-stop { max-width: 75px; padding: 0 4px; font-size: 13px; }

@@ -36,6 +36,79 @@ class DashboardTests(unittest.TestCase):
         self.page.goto(f"http://127.0.0.1:{server.server_port}/")
         self.page.locator(".row").first.wait_for()
 
+    def test_cancel_in_picker_or_new_scene_dialog_does_not_write_playlist(self):
+        from playwright.sync_api import expect
+
+        writes = []
+        self.page.on("request", lambda req: writes.append(req.url) if req.method == "POST" else None)
+        add = self.page.locator("#btn-add-scene")
+        add.click()
+        self.page.locator("#btn-cancel-add").click()
+        expect(self.page.locator("#add-panel")).to_be_hidden()
+        expect(add).to_be_focused()
+        add.click()
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        self.page.locator("#btn-add").click()
+        editor = self.page.get_by_role("dialog", name="Color sweep")
+        expect(editor).to_be_visible()
+        expect(editor.locator(".act-remove")).to_be_hidden()
+        editor.locator(".act-cancel").click()
+        expect(add).to_be_focused()
+        expect(self.page.locator(".row")).to_have_count(2)
+        self.assertEqual(writes, [])
+
+    def test_duplicate_confirmation_is_on_next_and_not_repeated_on_save(self):
+        from playwright.sync_api import expect
+
+        self.page.locator("#btn-add-scene").click()
+        picker = self.page.locator("#add-scene")
+        picker.select_option(label="Winter glow (Already in playlist)")
+        prompts = []
+
+        def confirm_duplicate(dialog):
+            prompts.append(dialog.message)
+            if len(prompts) == 2:
+                dialog.accept()
+            else:
+                dialog.dismiss()
+
+        self.page.on("dialog", confirm_duplicate)
+        self.page.locator("#btn-add").click()
+        expect(picker).to_be_focused()
+        expect(self.page.locator("#editor-dialog")).to_be_hidden()
+        self.assertEqual(len(prompts), 1)
+        self.page.locator("#btn-add").click()
+        editor = self.page.get_by_role("dialog", name="Winter glow")
+        expect(editor).to_be_visible()
+        self.assertEqual(len(self.show.cfg["playlist"]), 2)
+        editor.locator(".act-save").click()
+        expect(editor).to_be_hidden()
+        self.assertEqual(len(prompts), 2)
+        expect(self.page.locator(".title-text")).to_have_text(["Color sweep", "Winter glow", "Winter glow"])
+
+    def test_new_scene_saves_once_with_its_edits(self):
+        from playwright.sync_api import expect
+
+        self.hub.update_group(self.show.id, {"playlist": []})
+        self.page.reload()
+        self.page.locator("#btn-add-scene").click()
+        self.page.locator("#add-scene").select_option("1")
+        self.page.locator("#btn-add").click()
+        editor = self.page.get_by_role("dialog", name="Winter glow")
+        editor.locator(".item-length select").select_option("120")
+        self.page.once("dialog", lambda dialog: dialog.dismiss())
+        self.page.keyboard.press("Escape")
+        expect(editor).to_be_visible()
+        self.assertEqual(self.show.cfg["playlist"], [])
+        editor.locator(".act-save").click()
+        expect(editor).to_be_hidden()
+        expect(self.page.locator(".act-edit")).to_be_focused()
+        item, = self.show.cfg["playlist"]
+        self.assertEqual((item["name"], item["length_seconds"]), ("Winter glow", 120))
+        self.page.locator("#btn-add-scene").click()
+        expect(self.page.locator("#add-scene option")).to_have_text(["Color sweep", "Winter glow (Already in playlist)"])
+        expect(self.page.locator("#add-scene")).to_have_value("1")
+
     def test_scene_dialog_protects_unsaved_colors_and_restores_focus(self):
         from playwright.sync_api import expect
 

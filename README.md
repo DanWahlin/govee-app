@@ -60,8 +60,10 @@ a shell environment variable. Keep the key out of Git.
    follow the light's on/off schedule, keep that schedule in Govee Home.
 2. Select **New group**. Name the group, pick a lead light and any follower lights,
    then select **Create group**.
-3. In **Playlist**, select **Add scene**. Choose a scene and select **Add**.
-   The app adds the scene and opens its dialog. Set the follower colors and select **Save**.
+3. In **Playlist**, select **Add scene**. Choose a scene and select **Next**.
+   If the scene has the label **(Already in playlist)**, confirm that you want another copy.
+   Set the follower colors and select **Save** to add the scene to the playlist.
+   Select **Cancel** in the picker or the dialog to leave the playlist unchanged.
 4. Select **Start show** to play the playlist on your lights. Select **Stop & lights off**
    to stop playback and turn off the group. Press **Ctrl+C** in Terminal to close the app.
 
