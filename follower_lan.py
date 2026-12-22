@@ -10,6 +10,8 @@ SCAN_ADDRESS = ("239.255.255.250", 4001)
 REPLY_PORT = 4002
 COMMAND_PORT = 4003
 SCAN_SECONDS = 6
+# A light that did not answer the last scan must not delay the other lights again.
+MISSING_SCAN_SECONDS = 1.5
 SCAN_REPEAT_SECONDS = 0.4
 # A segment frame carries 3 bytes per segment in a packet whose length field is one byte.
 MAX_FRAME_SEGMENTS = 84
@@ -48,6 +50,7 @@ class FollowerLan:
     def __init__(self):
         self.lock = threading.Lock()
         self.addresses = {}
+        self.missing = set()
         self.sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
 
@@ -59,9 +62,12 @@ class FollowerLan:
                 replies.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
             replies.bind(("", REPLY_PORT))
             replies.settimeout(0.2)
-            deadline = time.monotonic() + SCAN_SECONDS
+            started = time.monotonic()
             next_scan = 0
-            while time.monotonic() < deadline and not (wanted and wanted <= found.keys()):
+            while not (wanted and wanted <= found.keys()):
+                only_missing = wanted and wanted - found.keys() <= self.missing
+                if time.monotonic() - started >= (MISSING_SCAN_SECONDS if only_missing else SCAN_SECONDS):
+                    break
                 if cancel and cancel.is_set():
                     break
                 if time.monotonic() >= next_scan:
@@ -88,6 +94,7 @@ class FollowerLan:
                 for device_id in wanted - found.keys():
                     self.addresses.pop(device_id, None)
                 self.addresses.update(found)
+                self.missing = (self.missing | wanted) - found.keys()
                 return (wanted & found.keys() if wanted else set(found)), None
             finally:
                 self.lock.release()

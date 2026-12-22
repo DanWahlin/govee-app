@@ -19,6 +19,8 @@ EFFECT_INTERVAL_SECONDS = 0.1
 IDLE_TICK_SECONDS = 0.5
 
 BLOCK_COMMAND_GAP_SECONDS = 0.3
+# Waits before each new try of a scheduled scene change that failed. The last value repeats.
+RETRY_SECONDS = (10, 30, 60, 120, 300)
 log = logging.getLogger("shows")
 
 
@@ -45,6 +47,9 @@ class GroupShow:
         self.paused_remaining = None
         self.leader_power = None
         self.leader_online = None
+        # Lead power that the app requested. None after a reading confirms it.
+        self.requested_power = None
+        self.retries = 0
         self.last_poll = 0.0
         self.waiting_until = None
         self.error = None
@@ -101,6 +106,7 @@ class GroupShow:
         self.end_effects()
         self.animation = None
         self.status = "idle"
+        self.retries = 0
         self.next_change = self.paused_remaining = self.waiting_until = None
 
     def config_changed(self, old, new):
@@ -109,7 +115,7 @@ class GroupShow:
         current = old["playlist"][self.index] if self.index is not None else None
         self.index = next((i for i, p in enumerate(new["playlist"]) if current and p["id"] == current["id"]), None)
         if old["leader"] != new["leader"]:
-            self.index = self.leader_power = self.leader_online = None
+            self.index = self.leader_power = self.leader_online = self.requested_power = None
             self.last_poll = 0
         elif current and self.index is None and self.status != "idle" and self.enabled_indexes():
             # The next row shifts into the removed row's position. Skip disabled rows and wrap.
@@ -163,9 +169,6 @@ class GroupShow:
                     scene_followers.append((dev, own_scenes[device_id]))
                 else:
                     followers.append(dev)
-        self.end_effects()
-        with self.lock:
-            self.animation = None
         timeline = step.get("timeline") if config.LAN_ANIMATION_ENABLED and step.get("lan_playback") else None
         lan_wanted = [dev for dev in followers if timeline or dev["device"] in own_effects]
         found = set()
@@ -182,13 +185,21 @@ class GroupShow:
         targets = {dev["device"] for dev in followers
                    if timeline and dev["device"] not in effect_targets and dev["device"].upper() in found}
         lan_targets = targets | set(effect_targets)
+        previous = self.effects, self.animation
+        self.end_effects()
+        with self.lock:
+            self.animation = None
         # Set the fixed fallback before starting the lead so cloud requests cannot
         # delay the first LAN cue.
         if lan_targets:
             self.set_followers(followers, colors, power_on, lan_targets)
-        if power_on:
-            self.hub.api.power(leader, True)
-        self.start_scene(leader, step)
+        try:
+            if power_on:
+                self.hub.api.power(leader, True)
+            self.start_scene(leader, step)
+        except GoveeError:
+            self.restore_effects(cfg, *previous)
+            raise
         for dev, scene in scene_followers:
             with self.device_errors(dev["device"]):
                 if power_on:
@@ -216,6 +227,7 @@ class GroupShow:
             self.next_change = self.step_started + self.length(index)
             self.waiting_until = None
             self.error = None
+            self.retries = 0
             started = time.monotonic()
             if targets:
                 self.animation = {"timeline": timeline, "started": started, "next": started,
@@ -236,6 +248,22 @@ class GroupShow:
         segment_targets = [f for f, (effect, _) in running["targets"].items() if effect in EFFECTS] if running else []
         if segment_targets:
             self.hub.lan.segment_mode(segment_targets, False)
+
+    def restore_effects(self, cfg, effects, animation):
+        """Continue the follower output of the current scene after the next scene failed to start."""
+        with self.lock:
+            if self.interrupt.is_set() or self.status == "idle" or self.cfg is not cfg:
+                return
+            self.effects, self.animation = effects, animation
+            if animation:
+                animation["sent"] = {}
+            if effects:
+                # The failed scene can have changed these lights, so send every block again.
+                for state in effects["blocks"].values():
+                    state.update(step=-1, shown=[None] * len(state["shown"]), queue=[])
+                segment_targets = [f for f, (effect, _) in effects["targets"].items() if effect in EFFECTS]
+                if segment_targets:
+                    self.hub.lan.segment_mode(segment_targets, True)
 
     def start_scene(self, dev, scene):
         if scene["kind"] == "diy":
@@ -354,7 +382,10 @@ class GroupShow:
             self.hub.update_awake()
             self.add_event("Add or turn on a scene in the playlist first", "error")
             return
-        if not self.show_step(index, power_on or self.status == "idle"):
+        power_on = power_on or self.status == "idle"
+        if power_on:
+            self.requested_power = None if self.leader_power == 1 else 1
+        if not self.show_step(index, power_on):
             return
         with self.lock:
             if self.closed.is_set() or self.index is None or self.next_change is None:
@@ -393,6 +424,7 @@ class GroupShow:
             self.play(self.neighbor(self.index, 0), True)
         elif action == "stop":
             self.interrupt.clear()
+            self.requested_power = 0
             self.stop(turn_off_leader=True)
         elif action in ("next", "prev"):
             self.play(self.neighbor(self.index, 1 if action == "next" else -1), self.status == "idle")
@@ -456,6 +488,13 @@ class GroupShow:
         with self.lock:
             self.leader_online = online
             self.leader_power = power
+        requested = self.requested_power
+        if power is not None and (power == requested or requested == 1):
+            self.requested_power = None
+        if requested is not None and power != requested:
+            # Govee can report the old power for a while. After Stop, wait for "off" so that a lead
+            # light that stays on can't start the show again. After Start, ignore one "off".
+            return
         if not self.cfg["follow_schedule"]:
             return
         if power == 1 and self.status == "idle" and self.enabled_indexes():
@@ -498,19 +537,27 @@ class GroupShow:
                 log.exception("Missing field in show %s", self.id)
                 self.interrupt.wait(5)
             except GoveeError as err:
-                with self.lock:
-                    self.error = str(err)
-                    self.waiting_until = None
-                self.add_event(f"Govee error: {err}", "error")
-                self.interrupt.wait(5)
+                self.scene_failed(err)
             except Exception as err:  # keep the show thread alive
                 log.exception("Unexpected error in %s", self.id)
-                with self.lock:
-                    self.error = str(err)
+                self.scene_failed(err)
                 self.interrupt.wait(5)
         with self.lock:
             self._idle()
         self.hub.update_awake()
+
+    def scene_failed(self, err):
+        """Show the error. If a scene change is due, wait longer before each new try."""
+        retry = ""
+        with self.lock:
+            self.error = str(err)
+            self.waiting_until = None
+            if self.status == "playing" and (self.next_change is None or self.next_change <= time.time()):
+                delay = RETRY_SECONDS[min(self.retries, len(RETRY_SECONDS) - 1)]
+                self.retries += 1
+                self.next_change = time.time() + delay
+                retry = f" (next try in {delay} seconds)"
+        self.add_event(f"Show error: {err}{retry}", "error")
 
     def snapshot(self, compact=False):
         with self.lock:

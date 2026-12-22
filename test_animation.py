@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -425,6 +426,81 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(self.cloud.power_state[PERMANENT], 0)
         self.assertIn("Demo icicles", self.show.error)
 
+    def read_lead(self, power):
+        self.show.apply_leader_state({"online": True, "powerSwitch": power})
+        return self.show.status
+
+    def test_stop_holds_until_the_lead_light_reads_off(self):
+        power = self.cloud.power
+
+        def lead_offline(dev, on):
+            if dev["device"] == NET:
+                raise GoveeError("Offline")
+            power(dev, on)
+
+        self.read_lead(1)
+        for lead_fails in (False, True):
+            with self.subTest(lead_fails=lead_fails):
+                self.assertEqual(self.show.status, "playing")
+                with patch.object(self.cloud, "power", lead_offline if lead_fails else power):
+                    self.show.handle({"action": "stop"})
+                self.assertEqual([self.read_lead(p) for p in (1, None, 1, 0)], ["idle"] * 4)
+                self.assertEqual(self.read_lead(1), "playing")
+
+    def test_start_ignores_one_old_off_reading(self):
+        self.show.handle({"action": "stop"})
+        self.show.handle({"action": "start"})
+        self.assertEqual([self.read_lead(0), self.read_lead(0)], ["playing", "idle"])
+        self.show.handle({"action": "start"})
+        self.assertEqual([self.read_lead(1), self.read_lead(0)], ["playing", "idle"])
+
+    def test_failed_scene_change_waits_longer_and_keeps_follower_effects(self):
+        self.hub.lan.found = {ICICLES, PERMANENT}
+        playlist = sample_playlist()
+        playlist[0]["follower_effects"] = {PERMANENT: "mix", ICICLES: "blocks-mix"}
+        self.hub.update_group(self.group_id, {"playlist": playlist})
+        self.show.play(0, True)
+        effects, tried = self.show.effects, threading.Event()
+        attempts = []
+
+        def unavailable(dev, value):
+            attempts.append(value)
+            tried.set()
+            raise GoveeError("Unavailable")
+
+        self.show.last_poll = self.show.next_change = time.time()
+        with patch.object(self.cloud, "diy_scene", unavailable):
+            self.show.start()
+            try:
+                self.assertTrue(tried.wait(2))
+                self.hub.lan.frames.clear()
+                time.sleep(0.4)
+                self.assertEqual(attempts, [2])
+                self.assertTrue(self.hub.lan.frames)
+                self.assertIs(self.show.effects, effects)
+                self.assertEqual(self.hub.lan.modes, [((PERMANENT,), m) for m in (True, False, True)])
+                self.assertEqual(self.show.snapshot()["current"]["name"], "Color sweep")
+                self.assertAlmostEqual(self.show.next_change - time.time(), 10, delta=1)
+            finally:
+                self.show.close()
+
+    def test_retry_delay_grows_and_resets_after_a_scene_starts(self):
+        self.show.play(0, True)
+        due = self.show.next_change
+        self.show.scene_failed(GoveeError("Not due"))
+        self.assertEqual(self.show.next_change, due)
+        delays = []
+        for change in (None, 0, 0, 0, 0, 0):
+            self.show.next_change = change
+            self.show.scene_failed(GoveeError("Unavailable"))
+            delays.append(round(self.show.next_change - time.time()))
+        self.assertEqual(delays, [10, 30, 60, 120, 300, 300])
+        self.show.play(1, False)
+        self.assertIsNone(self.show.error)
+        self.show.next_change = 0
+        self.show.scene_failed(GoveeError("Unavailable"))
+        self.assertAlmostEqual(self.show.next_change - time.time(), 10, delta=1)
+
     def test_removing_follower_releases_segment_mode_and_stops_frames(self):
         self.hub.lan.found.add(PERMANENT)
         self.save_effect("mix")
@@ -713,6 +789,31 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(lan.discover([ICICLES]), ({ICICLES}, None))
             self.assertEqual(lan.discover([ICICLES]), (set(), None))
         self.assertNotIn(ICICLES, lan.addresses)
+
+    def test_light_missing_from_the_last_scan_gets_a_short_wait(self):
+        clock, online = [100.0], [ICICLES]
+        with patch("follower_lan.socket.socket") as factory, \
+                patch("follower_lan.time.monotonic", lambda: clock[0]):
+            lan = FollowerLan()
+            replies = factory.return_value.__enter__.return_value
+
+            def receive(size):
+                clock[0] += 0.2
+                online.append(online.pop(0))
+                return json.dumps({"msg": {"data": {"device": online[0]}}}).encode(), ("mock", 4001)
+
+            def scan():
+                start = clock[0]
+                found, _ = lan.discover([ICICLES, PERMANENT])
+                return found, round(clock[0] - start, 1)
+
+            replies.recvfrom = receive
+            self.assertAlmostEqual(scan()[1], 6, delta=0.21)
+            self.assertAlmostEqual(scan()[1], 1.5, delta=0.21)
+            online.append(PERMANENT)
+            self.assertEqual(scan()[0], {ICICLES, PERMANENT})
+            online.remove(PERMANENT)
+            self.assertAlmostEqual(scan()[1], 6, delta=0.21)
 
 
 class EffectFrameTests(unittest.TestCase):

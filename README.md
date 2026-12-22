@@ -184,6 +184,10 @@ systemctl --user restart govee-app.service
   To override it for one item, select **Edit → Playback → Scene length** and then **Save**.
 - **Follow Govee schedule**: the show starts when the lead light turns on and stops (followers
   off) when it turns off. The app checks each lead light every 60 seconds.
+  After you select **Stop**, the show stays stopped until the lead light turns off and then on
+  again, even if the lead light did not turn off. To play sooner, start the show in the app.
+- If a scheduled scene change fails, the current scene and its follower effects continue. The app
+  tries again after 10, 30, 60, and 120 seconds, and then every 5 minutes.
 - Drag the six-dot handle on the left of a playlist row to move the scene. Drop it to
   save the new order, or press **Esc** to cancel. You can also focus the handle and use
   the **Up** and **Down** arrow keys, or use **Move** in the scene dialog.
@@ -325,8 +329,9 @@ the group setting. To play the timeline on that light, set it to **Fixed colors*
 **Follower lights**. The **Video timeline** heading shows whether the timeline plays and on
 how many followers.
 If the app cannot find a follower on the LAN, it uses that scene's fixed palette for that
-light and reports the reason under **Activity**. If a LAN send fails during playback, that
-light holds its last setting until the scene changes.
+light and reports the reason under **Activity**. The first search for a missing follower takes up
+to 6 seconds. Until that follower answers, later searches take up to 1.5 seconds. If a LAN send
+fails during playback, that light holds its last setting until the scene changes.
 
 The app starts the follower timeline when Govee accepts the lead scene command. It does not
 read the live animation position or change the saved DIY scene. Sync is approximate. **Pause**

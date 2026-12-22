@@ -157,8 +157,8 @@ function tick() {
   const total = g.length || g.step_seconds;
   const active = g.status !== "idle" && remaining != null;
   $("#remaining").textContent = active ? `${fmt(remaining)} left` : "—";
-  $("#elapsed").textContent = active ? fmt(Math.min(total, total - remaining)) : "—";
-  $("#progress-bar").style.width = active ? `${Math.min(100, ((total - remaining) / total) * 100)}%` : "0%";
+  $("#elapsed").textContent = active ? fmt(Math.max(0, total - remaining)) : "—";
+  $("#progress-bar").style.width = active ? `${Math.max(0, ((total - remaining) / total) * 100)}%` : "0%";
 }
 
 /* ---------- events ---------- */
