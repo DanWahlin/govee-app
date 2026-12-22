@@ -60,9 +60,8 @@ a shell environment variable. Keep the key out of Git.
    follow the light's on/off schedule, keep that schedule in Govee Home.
 2. Select **New group**. Name the group, pick a lead light and any follower lights,
    then select **Create group**.
-3. In **Playlist**, select a scene and select **Add**. To change the follower colors,
-   select **Edit** on that item. The color controls appear below the scene name.
-   When you finish, select **Save**.
+3. In **Playlist**, select **Add scene**. Choose a scene and select **Add**.
+   The app adds the scene and opens its dialog. Set the follower colors and select **Save**.
 4. Select **Start show** to play the playlist on your lights. Select **Stop & lights off**
    to stop playback and turn off the group. Press **Ctrl+C** in Terminal to close the app.
 
@@ -88,18 +87,33 @@ Replace `<mac-local-ip>` with the Mac's local IP address.
 
 ## Features
 
-- Create, edit, and delete groups (**New group**, **Edit group**).
+- Select **Group options** to create a group or edit the current group and its lights.
+  To delete a group, select **Edit group → Delete group**.
 - Start, pause, skip, or stop each group's show. **Stop** turns off the group's lights.
-- Select a title under **Now playing**, or select **Play** on a playlist row, to start that scene.
-- Set the scene length for each group, from 30 seconds to 1 hour. A playlist item can
-  set its own length in **Edit → Scene length**; it overrides the group length.
+- Select a title under **Now playing** or the play icon on a playlist row to start that scene.
+  An equalizer icon marks the current scene. Select **Details** in **Light preview**
+  for more information about the display.
+- **Group settings** save automatically. Set the scene length from 30 seconds to 1 hour.
+  To override it for one item, select **Edit → Playback → Scene length** and then **Save**.
 - **Follow Govee schedule**: the show starts when the lead light turns on and stops (followers
   off) when it turns off. The app checks each lead light every 60 seconds.
-- Edit the colors for each scene, reorder scenes, turn scenes on or off, and add scenes.
+- Drag the six-dot handle on the left of a playlist row to move the scene. Drop it to
+  save the new order, or press **Esc** to cancel. You can also focus the handle and use
+  the **Up** and **Down** arrow keys, or use **Move** in the scene dialog.
+- Select the pencil icon (**Edit**) next to Play to open the scene dialog. Scroll inside it to change colors, playback,
+  follower lights, or the video timeline. **Save** and **Cancel** stay at the bottom.
+  Select **Save** to apply your edits. If you select **Cancel**, use the close button,
+  or press **Esc**, the app asks before it discards unsaved changes.
+  Moving a scene, removing it, or switching it in or out of rotation takes effect immediately.
+- Open **Activity** to see recent events. The error count stays visible when the list is closed.
+  If the page loses its connection to the app, it pauses the preview and disables controls
+  until it reconnects. The last status on the page might not match the lights.
 - **From photo**: in a scene's editor, choose or drop a photo of the lead light while the scene
   plays. The page finds up to 6 main colors, skips dark and dull areas, and sets each color to full
   brightness. Change the colors if necessary, then select **Save**. The photo stays in the browser.
 - While a show plays, the app keeps the Mac awake (`caffeinate -i`).
+- Use the sun and moon switch in the top bar to change between light and dark themes. Each
+  browser remembers its own choice. Dark is the default.
 
 ## GIF, video, and camera setup
 
@@ -125,12 +139,11 @@ item starts. Select **Fixed colors** to use the item's colors instead. The app s
 with one cloud command, so the animations start together but are not synced frame by frame.
 The preview cannot show the frames of a follower scene. It shows the scene name instead.
 
-To set a default for all playlist items, use **Settings → Follower lights**. Each follower can
+To set a default for all playlist items, use **Group settings → Follower lights**. Each follower can
 have a default Govee scene, DIY scene, or LAN effect; **Fixed colors** is the default when you
 set nothing. In an item's **Edit → Follower lights**, **Group default (…)** uses that default and
 shows its name. Select **Fixed colors** or another choice to override the default for that item.
 The text below each dropdown explains the selected choice, including the group choice an item uses.
-A playlist row shows **Fixed followers** when the item overrides a follower with fixed colors.
 When you change a default, the current item starts again with the new choice.
 
 ## LAN segment effects
@@ -160,12 +173,12 @@ the delay between commands to the lights.
 
 To turn off the LAN timeline option, set `LAN_ANIMATION_ENABLED = False` in `app.py`.
 
-In a playlist row, select **Edit → From GIF or video**. Choose an original GIF or a recording
+In a playlist row, select **Edit**, open **Video timeline**, and select **From GIF or video**. Choose an original GIF or a recording
 of one full loop (MP4 or MOV, up to 60 seconds and 64 MiB). For a recording, keep the net
 large in the frame and avoid other lights. Pillow and PyAV analyze the frames on the Mac.
 The app discards the media after analysis. Only the colors and timing are saved.
 
-To use a camera instead, select **Edit → From camera**. Choose the camera (a Mac camera, or
+To use a camera instead, select **Edit → Video timeline → From camera**. Choose the camera (a Mac camera, or
 an iPhone through Continuity Camera), point it at the lead light, and select **Play scene and
 record 20 s**. The app plays that item, waits 1.5 seconds for the scene to start, records
 20 seconds, and analyzes the clip the same way. The browser asks for camera permission once. Choose the camera from the list on each capture.
@@ -203,13 +216,12 @@ Through the cloud, each different color takes one request. The app limits reques
 nine per light per minute, so a large palette can take longer to appear.
 
 Select **Preview** or drag the timeline to review the colors. Change the **Whole light**,
-**Left**, **Center**, or **Right** cue, as needed. The detected palette can include short
-accents that do not appear in the quarter-second timeline. Camera exposure and framing affect
+**Left**, **Center**, or **Right** cue, as needed. Camera exposure and framing affect
 the results. The preview does not send any light commands.
 
 The light preview shows what the app sends to each light: fixed colors, a LAN timeline, a
 follower's own Govee scene, or a LAN effect (animated on screen). It shows the app's output,
-not live readings from the lights. To use a LAN effect, select it in **Settings → Follower lights**
+not live readings from the lights. To use a LAN effect, select it in **Group settings → Follower lights**
 or override the group setting in **Edit → Follower lights** on a playlist item.
 
 To try output on real lights, enable **LAN Control** for each follower in Govee Home.
@@ -217,6 +229,10 @@ Select **Play on followers over LAN** and **Save**. Then select the scene under 
 or on its playlist row. The app sends the **Whole light** color with Govee's LAN API (UDP
 ports 4001-4003) at up to two changes per second. The Mac must be on the same network as the
 lights. Left, center, and right are for preview only in this version.
+A follower with a LAN effect or its own Govee scene ignores the timeline, from the item or
+the group setting. To play the timeline on that light, set it to **Fixed colors** in the item's
+**Follower lights**. The **Video timeline** heading shows whether the timeline plays and on
+how many followers.
 If the app cannot find a follower on the LAN, it uses that scene's fixed palette for that
 light and reports the reason under **Activity**. If a LAN send fails during playback, that
 light holds its last setting until the scene changes.
@@ -236,3 +252,14 @@ edits apply the next time the scene starts.
   waits when it reaches the per-minute limit, and the header shows today's count. Each group
   uses about 60 calls per hour while idle and about 400 to 600 calls per hour while it plays
   1-minute scenes. Use longer scenes if you run many groups for many hours.
+
+## Browser tests
+
+The browser tests use simulated lights and a temporary playlist. They do not require
+a Govee API key. Install the [optional media packages](#gif-video-and-camera-setup)
+and Google Chrome. From the repository folder, run:
+
+```bash
+.venv/bin/python -m pip install playwright
+.venv/bin/python -m unittest test_ui
+```

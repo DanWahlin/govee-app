@@ -1,0 +1,156 @@
+"""Browser regression tests. Use a temporary playlist and simulated lights only."""
+from importlib.util import find_spec
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+import app
+from test_animation import TabletopLan, tabletop_hub
+
+
+@unittest.skipUnless(find_spec("playwright"), "Install Playwright to run the browser tests")
+class DashboardTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from playwright.sync_api import sync_playwright
+
+        playwright = cls.enterClassContext(sync_playwright())
+        cls.browser = playwright.chromium.launch(channel="chrome")
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("app.CAPTURES", folder / "captures"))
+        self.enterContext(patch("app.FollowerLan", TabletopLan))
+        self.hub = tabletop_hub(folder / "config.json")
+        self.show = next(iter(self.hub.shows.values()))
+        self.addCleanup(self.show.close)
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler(self.hub))
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.page = self.browser.new_page(viewport={"width": 390, "height": 844})
+        self.addCleanup(self.page.close)
+        self.page.goto(f"http://127.0.0.1:{server.server_port}/")
+        self.page.locator(".row").first.wait_for()
+
+    def test_scene_dialog_protects_unsaved_colors_and_restores_focus(self):
+        from playwright.sync_api import expect
+
+        edits = self.page.locator(".act-edit")
+        edits.first.press("Enter")
+        editor = self.page.get_by_role("dialog", name="Color sweep")
+        expect(editor.locator("#editor-title")).to_be_focused()
+        self.assertTrue(editor.evaluate("el => el.matches(':modal')"))
+        editor.locator(".act-add-color").click()
+        self.page.once("dialog", lambda dialog: dialog.dismiss())
+        self.page.keyboard.press("Escape")
+        expect(editor.locator(".editor-colors input")).to_have_count(4)
+        editor.locator(".act-save").click()
+        expect(editor).to_be_hidden()
+        expect(edits.first).to_be_focused()
+        self.assertEqual(self.show.cfg["playlist"][0]["colors"][-1], "#FFFFFF")
+
+    def test_dialog_scroll_and_reorder_keep_the_scene_and_actions_in_view(self):
+        from playwright.sync_api import expect
+
+        self.page.set_viewport_size({"width": 320, "height": 560})
+        self.page.locator(".act-edit").first.click()
+        editor = self.page.get_by_role("dialog", name="Color sweep")
+        editor.locator(".act-add-color").click()
+        editor.locator(".motion-summary").click()
+        editor.locator(".act-down").click()
+        expect(editor.locator("#item-info")).to_contain_text("2 of 2")
+        expect(editor.locator(".editor-colors input")).to_have_count(4)
+        expect(editor.locator("#editor-title")).to_be_in_viewport(ratio=1)
+        expect(editor.locator(".act-save")).to_be_in_viewport(ratio=1)
+        expect(editor.locator(".act-cancel")).to_be_in_viewport(ratio=1)
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        editor.locator(".editor-close").click()
+        expect(self.page.locator(".act-edit").last).to_be_focused()
+        self.assertEqual(len(self.show.cfg["playlist"][1]["colors"]), 3)
+
+    def test_drag_saves_order_and_keyboard_can_move_the_scene_back(self):
+        from playwright.sync_api import expect
+
+        handles = self.page.locator(".act-reorder")
+        names = self.page.locator(".title-text")
+        original = self.show.cfg["playlist"].copy()
+        self.page.locator("#playlist").scroll_into_view_if_needed()
+        handles.first.drag_to(handles.last)
+        expect(names).to_have_text(["Winter glow", "Color sweep"])
+        self.assertEqual(self.show.cfg["playlist"], original[::-1])
+        self.page.reload()
+        expect(names).to_have_text(["Winter glow", "Color sweep"])
+        handles.last.press("ArrowUp")
+        expect(names).to_have_text(["Color sweep", "Winter glow"])
+        expect(handles.first).to_be_focused()
+        self.assertEqual(self.show.cfg["playlist"], original)
+
+    def test_cancelled_and_failed_drags_leave_the_order_unchanged(self):
+        from playwright.sync_api import expect
+
+        self.page.locator("#playlist").scroll_into_view_if_needed()
+        handles = self.page.locator(".act-reorder")
+        handles.first.hover()
+        target = handles.last.bounding_box()
+        self.page.mouse.down()
+        self.page.mouse.move(target["x"] + target["width"] / 2, target["y"] + target["height"] / 2)
+        expect(self.page.locator(".dragging")).to_be_visible()
+        self.page.keyboard.press("Escape")
+        self.page.mouse.up()
+        expect(self.page.locator(".dragging")).to_have_count(0)
+        self.page.route("**/api/groups/*", lambda route: route.fulfill(
+            status=502, json={"error": "Order not saved"}), times=1)
+        handles.last.drag_to(handles.first)
+        expect(self.page.locator("#feedback")).to_have_text("Order not saved")
+        expect(self.page.locator(".title-text")).to_have_text(["Color sweep", "Winter glow"])
+        self.assertEqual(self.show.cfg["playlist"][0]["name"], "Color sweep")
+
+    def test_reconnect_keeps_draft_and_does_not_enable_unavailable_commands(self):
+        from playwright.sync_api import expect
+
+        self.page.locator(".act-edit").last.click()
+        self.page.locator(".editor:visible .act-add-color").click()
+        self.page.route("**/api/state", lambda route: route.abort())
+        expect(self.page.locator("#connection")).to_be_visible()
+        expect(self.page.locator("#editor-dialog .offline-message")).to_be_visible()
+        expect(self.page.locator(".act-save")).to_be_disabled()
+        expect(self.page.locator("#btn-main")).to_be_disabled()
+        self.page.unroute("**/api/state")
+        expect(self.page.locator("#connection")).to_be_hidden()
+        expect(self.page.locator("#btn-main")).to_be_enabled()
+        expect(self.page.locator(".act-save")).to_be_enabled()
+        expect(self.page.locator("#btn-stop")).to_be_disabled()
+        expect(self.page.locator(".editor:visible .editor-colors input")).to_have_count(3)
+
+    def test_failed_save_keeps_edits_until_retry(self):
+        from playwright.sync_api import expect
+
+        self.page.locator(".act-edit").last.click()
+        editor = self.page.locator(".editor:visible")
+        editor.locator(".item-length select").select_option("120")
+        self.page.route("**/api/groups/*", lambda route: route.fulfill(
+            status=502, json={"error": "Cannot save playlist"}), times=1)
+        editor.locator(".act-save").click()
+        expect(editor.locator("#editor-feedback")).to_have_text("Cannot save playlist")
+        expect(editor.locator(".item-length select")).to_have_value("120")
+        editor.locator(".act-save").click()
+        expect(editor).to_be_hidden()
+        self.assertEqual(self.show.cfg["playlist"][1]["length_seconds"], 120)
+
+    def test_group_defaults_apply_without_saving_item_overrides(self):
+        from playwright.sync_api import expect
+
+        self.page.locator("#follower-defaults select").first.select_option("effect:blocks-mix")
+        expect(self.page.locator("#feedback")).to_have_text("Group settings saved.")
+        self.page.locator(".act-edit").first.click()
+        editor = self.page.get_by_role("dialog", name="Color sweep")
+        expect(editor.locator(".follower-help").first).to_contain_text("4.5 seconds")
+        editor.locator(".follower-choice select").first.select_option("fixed")
+        self.assertNotIn("follower_fixed", self.show.cfg["playlist"][0])
+        editor.locator(".act-save").click()
+        expect(editor).to_be_hidden()
+        self.assertEqual(self.show.cfg["playlist"][0]["follower_fixed"], [self.show.cfg["followers"][0]])

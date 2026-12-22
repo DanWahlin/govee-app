@@ -6,47 +6,72 @@ const ICICLE_PREVIEW_STRANDS = 10;
 const MIX_SECONDS = { mix: 2, "blocks-mix": 4.5 };
 const palettePreviews = new WeakMap();
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const editorDialog = $("#editor-dialog");
 
 let data = null;          // full /api/state response
 let receivedAt = 0;
 let selectedId = decodeURIComponent(location.hash.slice(1)) || null;
 let editing = null;
 let playlistKey = "";
+let rowDrag = null;
 let busy = false;
+let connected = false;
+let requestVersion = 0;
 let pendingScene = null;
 let dialogGroupId = null; // null = creating
 const sceneCache = new Map(); // leader id -> Promise<scenes[]>
 
 /* ---------- API ---------- */
-async function api(path, body) {
-  const res = await fetch(path, body === undefined ? {} : {
+async function api(path, body, signal) {
+  const res = await fetch(path, body === undefined ? { signal } : {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const json = await res.json().catch(() => ({}));
+  const json = await res.json();
   if (!res.ok) throw new Error(json.error || `Request failed (${res.status})`);
   return json;
 }
 
-let flashUntil = 0;
+let feedbackTimer;
+function feedback(message, error = false) {
+  const el = editorDialog.open ? $("#editor-feedback") : $("#feedback");
+  clearTimeout(feedbackTimer);
+  $("#feedback").hidden = true;
+  el.textContent = message;
+  el.classList.toggle("error", error);
+  el.hidden = false;
+  feedbackTimer = setTimeout(() => { el.hidden = true; }, error ? 6000 : 2500);
+}
+
 function flashError(message) {
-  flashUntil = Date.now() + 6000;
-  showNotice(message, true);
+  feedback(message, true);
 }
 
 async function act(path, body, { onError = flashError } = {}) {
-  if (busy) return null;
+  if (!connected || busy) {
+    onError(connected ? "Wait for the current request to finish." : "Disconnected. Try again when the app reconnects.");
+    return null;
+  }
   busy = true;
+  requestVersion++;
+  const savingPlaylist = !!body.playlist;
+  const focus = document.activeElement;
+  if (savingPlaylist) $(".playlist").inert = editorDialog.inert = true;
   try {
     const result = await api(path, body);
     apply(result);
     return result;
   } catch (err) {
+    if (err instanceof TypeError) setConnected(false);
     onError(err.message);
     return null;
   } finally {
     busy = false;
+    if (savingPlaylist) {
+      $(".playlist").inert = editorDialog.inert = false;
+      if (focus.isConnected && document.activeElement === document.body) focus.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -55,6 +80,19 @@ const groupPath = (suffix = "") => `/api/groups/${encodeURIComponent(selectedId)
 const command = (action, extra = {}) => act(groupPath("/command"), { action, ...extra });
 const updateGroup = (body) => act(groupPath(), body);
 const savePlaylist = (playlist) => updateGroup({ playlist });
+
+async function saveSetting(changes) {
+  const id = selectedId;
+  const result = await updateGroup(changes);
+  if (id !== selectedId) return;
+  if (result) {
+    feedback("Group settings saved.");
+  } else {
+    $("#duration").value = String(group().step_seconds);
+    $("#follow").checked = group().follow_schedule;
+    renderFollowerDefaults(group(), true);
+  }
+}
 
 function scenesFor(leaderId) {
   if (!sceneCache.has(leaderId)) {
@@ -79,7 +117,7 @@ const sceneKey = (s) => `${s.kind}:${JSON.stringify(s.value)}`;
 function showNotice(text, isError) {
   const el = $("#notice");
   el.hidden = !text;
-  el.textContent = text || "";
+  if (el.textContent !== text) el.textContent = text;
   el.classList.toggle("error", !!isError);
 }
 
@@ -96,6 +134,10 @@ function apply(next) {
   receivedAt = performance.now();
   if (data.created) selectGroup(data.created);
   if (!group() && data.groups.length) selectGroup(data.groups[0].id, true);
+  if (!data.groups.length) {
+    cancelRowDrag();
+    discardEditor();
+  }
   render();
 }
 
@@ -104,6 +146,8 @@ function selectGroup(id, replace = false) {
     discardEditor();
     selectedId = id;
     playlistKey = "";
+    togglePanel($("#btn-add-scene"), false);
+    $(".activity").open = false;
     showNotice("");
   }
   const hash = `#${encodeURIComponent(id)}`;
@@ -115,11 +159,12 @@ function render() {
   const usage = $("#usage");
   $("#simulation").hidden = !data.simulated;
   usage.hidden = !!data.simulated;
-  usage.textContent = `${data.usage.today.toLocaleString()} / ${data.usage.limit.toLocaleString()} API calls today`;
+  usage.textContent = `${data.usage.today.toLocaleString()} of ${data.usage.limit.toLocaleString()} API calls`;
   usage.classList.toggle("warn", data.usage.today > data.usage.limit * 0.8);
 
   renderTabs();
   const g = group();
+  $(".tabs-bar").hidden = !g;
   $("#empty").hidden = !!g;
   $("#group-view").hidden = !g;
   if (!g) return;
@@ -133,15 +178,17 @@ function render() {
   renderScenePicker(g);
   $("#scene-swatches").innerHTML = active && current ? swatches(current.colors) : "";
   const nextIdx = nextEnabled(g, g.index);
-  $("#next-up").textContent = active && nextIdx != null && nextIdx !== g.index ? `Up next · ${g.playlist[nextIdx].name}` : "";
+  $("#next-up").textContent = active && nextIdx != null && nextIdx !== g.index ? `Next: ${g.playlist[nextIdx].name}` : "";
 
-  $("#btn-main").textContent = g.status === "playing" ? "Pause" : g.status === "paused" ? "Resume" : "Start show";
-  $("#btn-main").disabled = !g.playlist.some((p) => p.enabled) && !active;
+  $("#btn-main span").textContent = g.status === "playing" ? "Pause" : g.status === "paused" ? "Resume" : "Start show";
+  $("#btn-main path").setAttribute("d", g.status === "playing" ? "M4 3h4v14H4zm8 0h4v14h-4z" : "M5 3v14l11-7z");
+  $("#btn-prev").disabled = $("#btn-next").disabled = nextIdx == null;
+  $("#btn-main").disabled = nextIdx == null && !active;
   $("#btn-stop").disabled = !active && g.leader.power !== 1;
 
   if (g.waiting) showNotice(`Waiting ${Math.ceil(g.waiting)}s for Govee's rate limit…`);
   else if (g.error) showNotice(g.error, true);
-  else if (Date.now() > flashUntil) showNotice("");
+  else showNotice("");
 
   const duration = $("#duration");
   if (document.activeElement !== duration) {
@@ -152,6 +199,7 @@ function render() {
 
   renderLights(g);
   renderPlaylist(g);
+  if (editing) updateEditor(g);
   renderEvents(g);
   renderFollowerDefaults(g);
   tick();
@@ -181,10 +229,14 @@ function renderTabs() {
   data.groups.forEach((g) => {
     const b = document.createElement("button");
     b.className = "tab";
-    b.setAttribute("role", "tab");
-    b.setAttribute("aria-selected", String(g.id === selectedId));
+    b.setAttribute("aria-pressed", String(g.id === selectedId));
     b.innerHTML = `<i class="dot ${g.status === "playing" ? "on" : g.status === "paused" ? "paused" : ""}"></i>${escapeHtml(g.name)}`;
-    b.addEventListener("click", () => { selectGroup(g.id); render(); });
+    b.addEventListener("click", () => {
+      if (g.id === selectedId || !canDiscardEdits()) return;
+      selectGroup(g.id);
+      render();
+      $('#tabs [aria-pressed="true"]').focus();
+    });
     tabs.appendChild(b);
   });
 }
@@ -193,14 +245,12 @@ function renderLights(g) {
   const active = g.status !== "idle";
   const colors = active && g.current ? g.current.colors : null;
   $("#preview-note").textContent = data.simulated ? "No commands go to real lights." :
-    "Shows what the app sends during playback, not live readings. Set a LAN effect in Settings or override it in the playlist item.";
+    "This shows app commands, not live readings. For a follower's own scene, only the name is available. Set effects in Group settings or edit a scene.";
   $("#leader-name").textContent = g.leader.name;
   const on = g.leader.power === 1 || active;
   $("#leader-state").innerHTML = `<i class="dot ${on ? "on" : ""}"></i>${g.leader.online === false ? "Offline" : on ? "On" : "Off"}`;
-  const visual = $("#leader-visual");
-  visual.classList.toggle("on", !!colors);
+  $(".lead").classList.toggle("compact", g.followers.length > 0 && g.leader.online !== false);
   $("#leader-scene").textContent = colors ? `${g.current.kind === "diy" ? "DIY scene" : "Scene"} · ${g.current.name}` : "No scene";
-  visual.style.boxShadow = colors ? `0 0 28px -10px ${colors[0]}` : "";
 
   const wrap = $("#followers");
   const followers = g.followers.map((f) => ({
@@ -209,6 +259,7 @@ function renderLights(g) {
   const key = JSON.stringify(followers);
   if (wrap.dataset.key !== key) {
     wrap.dataset.key = key;
+    $("#strand-note").hidden = !followers.some((f) => f.icicles);
     wrap.innerHTML = followers.map((f) => {
       const body = f.icicles ? renderIcicles(f.segments || ICICLE_PREVIEW_STRANDS)
         : f.segments
@@ -220,9 +271,8 @@ function renderLights(g) {
           <span class="dot-label"><i class="dot"></i><span class="lbl"></span></span>
         </div>
         <div class="visual" aria-hidden="true">${body}</div>
-        ${f.icicles ? '<p class="strand-note muted small">Each strand shows a control segment or repeats the whole-light color.</p>' : ""}
       </div>`;
-    }).join("") || `<p class="muted small empty-list">No follower lights. Select <b>Edit group</b> to add some.</p>`;
+    }).join("") || `<p class="muted small empty-list">Use <b>Group options → Edit group</b> to add follower lights.</p>`;
   }
   [...wrap.querySelectorAll(".follower")].forEach((el, i) => {
     const f = followers[i];
@@ -236,11 +286,11 @@ function renderLights(g) {
       lan ? (sent ? [sent] : null) : colors && (f.segments ? colors : [colors[0]]);
     el.querySelector(".dot").classList.toggle("on", !!ownScene || !!followerColors?.some((color) => color !== "#000000"));
     el.querySelector(".lbl").textContent = ownScene ? `Govee scene · ${ownScene.name}`
-      : liveEffect ? (failed ? "LAN effect failed" : `LAN effect · ${data.follower_effects[liveEffect]}`)
+      : liveEffect ? (failed ? "LAN effect failed" : data.follower_effects[liveEffect])
       : lan ? (g.animation.failed.includes(f.id) ? "LAN update failed" : "LAN · Whole light")
       : colors ? (f.segments ? `Fixed · ${f.segments} segments` : "Fixed · Whole light") : "No color set";
     const visual = el.querySelector(".visual");
-    if (liveEffect) visual.dataset.previewEffect = liveEffect;
+    if (liveEffect && !failed) visual.dataset.previewEffect = liveEffect;
     else delete visual.dataset.previewEffect;
     visual.classList.toggle("own-scene", !!ownScene);
     visual.title = ownScene ? "This light plays its own Govee animation. The app can't show its frames."
@@ -301,11 +351,12 @@ async function renderSceneOptions(g) {
     const opt = (s, i) => `<option value="${i}">${escapeHtml(s.name)}</option>`;
     const diy = scenes.map((s, i) => [s, i]).filter(([s]) => s.kind === "diy");
     const builtIn = scenes.map((s, i) => [s, i]).filter(([s]) => s.kind !== "diy");
-    select.innerHTML =
+    select.innerHTML = !scenes.length ? "<option>No scenes available</option>" :
       (diy.length ? `<optgroup label="My DIY scenes">${diy.map(([s, i]) => opt(s, i)).join("")}</optgroup>` : "") +
       (builtIn.length ? `<optgroup label="Govee scenes">${builtIn.map(([s, i]) => opt(s, i)).join("")}</optgroup>` : "");
     $("#btn-add").disabled = !scenes.length;
   } catch (err) {
+    if (select.dataset.leader !== g.leader.id) return;
     select.dataset.leader = "";
     select.innerHTML = "<option>Couldn't load scenes</option>";
   }
@@ -313,96 +364,247 @@ async function renderSceneOptions(g) {
 
 function renderPlaylist(g) {
   renderSceneOptions(g);
+  $("#playlist-count").textContent = `· ${g.playlist.length}`;
   $("#btn-capture-all").hidden = !data.animation_prototype || !g.playlist.length
     || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined";
-  const key = JSON.stringify([g.id, g.playlist, g.index, g.status, g.step_seconds, editing && editing.index]);
+  const key = JSON.stringify([g.id, g.playlist]);
+  const list = $("#playlist");
   if (key === playlistKey) {
-    if (editing) {
-      $("#playlist").querySelectorAll(".follower-choice select:not(:disabled)").forEach((select) =>
-        updateFollowerDefault(select, g.follower_defaults || {}));
-    }
+    markCurrentScene(g);
     return;
   }
+  cancelRowDrag();
   playlistKey = key;
 
-  const list = $("#playlist");
   list.innerHTML = "";
   $("#playlist-empty").hidden = g.playlist.length > 0;
   const tpl = $("#row-template");
   g.playlist.forEach((item, i) => {
     const row = tpl.content.firstElementChild.cloneNode(true);
-    row.classList.toggle("current", g.status !== "idle" && i === g.index);
     row.classList.toggle("disabled", !item.enabled);
     row.querySelector(".row-num").textContent = i + 1;
+    const handle = row.querySelector(".act-reorder");
+    handle.disabled = g.playlist.length < 2;
+    handle.setAttribute("aria-label", `Reorder ${item.name}, ${i + 1} of ${g.playlist.length}`);
+    handle.addEventListener("pointerdown", (e) => startRowDrag(e, row, i));
+    handle.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      e.preventDefault();
+      if (busy || rowDrag) return;
+      const next = i + (e.key === "ArrowUp" ? -1 : 1);
+      moveScene(i, next).then((saved) => {
+        if (saved) list.children[next].querySelector(".act-reorder").focus();
+      });
+    });
+    handle.addEventListener("click", (e) => {
+      if (!e.detail) feedback("Use the up or down arrow key to move this scene.");
+    });
     row.querySelector(".title-text").textContent = item.name;
-    const kind = row.querySelector(".tag-kind");
-    kind.textContent = item.kind === "diy" ? "DIY" : "Govee";
-    if (item.timeline) {
-      const motion = document.createElement("span");
-      motion.className = "tag";
-      motion.textContent = item.lan_playback ? "LAN motion" : "Timeline";
-      kind.after(" ", motion);
-    }
-    if (item.follower_scenes && Object.keys(item.follower_scenes).length) {
-      const own = document.createElement("span");
-      own.className = "tag";
-      own.textContent = "Follower scenes";
-      own.title = Object.entries(item.follower_scenes)
-        .map(([id, s]) => `${g.followers.find((f) => f.id === id)?.name || "Light"}: ${s.name}`).join("\n");
-      kind.after(" ", own);
-    }
-    if (item.follower_effects && Object.keys(item.follower_effects).length) {
-      const fx = document.createElement("span");
-      fx.className = "tag";
-      fx.textContent = "LAN effects";
-      fx.title = Object.entries(item.follower_effects)
-        .map(([id, e]) => `${g.followers.find((f) => f.id === id)?.name || "Light"}: ${data.follower_effects[e] || e}`).join("\n");
-      kind.after(" ", fx);
-    }
-    if (item.follower_fixed?.length) {
-      const fixed = document.createElement("span");
-      fixed.className = "tag";
-      fixed.textContent = "Fixed followers";
-      fixed.title = item.follower_fixed.map((id) => g.followers.find((f) => f.id === id)?.name || "Light").join("\n");
-      kind.after(" ", fixed);
-    }
     if (item.length_seconds) {
-      const length = document.createElement("span");
-      length.className = "tag tag-length";
+      const length = row.querySelector(".tag-length");
+      length.hidden = false;
       length.textContent = fmtLength(item.length_seconds);
       length.title = "This item's scene length";
-      kind.after(" ", length);
     }
     row.querySelector(".swatches").innerHTML = swatches(item.colors);
     const enabled = row.querySelector(".act-enabled");
+    enabled.setAttribute("aria-label", `Include ${item.name} in playlist`);
     enabled.checked = item.enabled;
-    enabled.addEventListener("change", () => {
+    enabled.addEventListener("change", async () => {
       const playlist = clonePlaylist(g);
       playlist[i].enabled = enabled.checked;
-      savePlaylist(playlist);
-    });
-    row.querySelector(".act-play").addEventListener("click", () => command("goto", { index: i }));
-    row.querySelector(".act-edit").addEventListener("click", () => {
-      const reopen = !(editing && editing.index === i);
-      closeEditor();
-      if (reopen) {
-        editing = { index: i, colors: [...item.colors], timeline: item.timeline ? structuredClone(item.timeline) : null,
-                    lanPlayback: !!item.lan_playback, followerScenes: { ...item.follower_scenes },
-                    followerEffects: { ...item.follower_effects }, followerFixed: [...(item.follower_fixed || [])], length: item.length_seconds || null, position: 0 };
-        playlistKey = "";
-        renderPlaylist(g);
+      if (!await savePlaylist(playlist)) enabled.checked = item.enabled;
+      else if (selectedId === g.id) {
+        list.children[i]?.querySelector(".act-enabled").focus();
+        feedback(playlist[i].enabled ? "Scene included in rotation." : "Scene skipped in rotation.");
       }
     });
-    if (editing && editing.index === i) buildEditor(row, g, i);
+    const play = row.querySelector(".act-play");
+    play.setAttribute("aria-label", `Play ${item.name}`);
+    play.addEventListener("click", () => command("goto", { index: i }));
+    const edit = row.querySelector(".act-edit");
+    edit.setAttribute("aria-label", `Edit ${item.name}`);
+    edit.addEventListener("click", () => openEditor(i));
     list.appendChild(row);
   });
+  markCurrentScene(g);
 }
 
-function buildEditor(row, g, i) {
+function markCurrentScene(g) {
+  const current = g.status !== "idle" && g.index != null ? $("#playlist").children[g.index] : null;
+  const previous = $("#playlist .current");
+  if (current === previous) return;
+  previous?.classList.remove("current");
+  previous?.removeAttribute("aria-current");
+  current?.classList.add("current");
+  current?.setAttribute("aria-current", "true");
+}
+
+async function moveScene(from, to) {
+  const g = group();
+  if (from === to || to < 0 || to >= g.playlist.length) return false;
+  const playlist = clonePlaylist(g);
+  const [item] = playlist.splice(from, 1);
+  playlist.splice(to, 0, item);
+  if (!await savePlaylist(playlist) || selectedId !== g.id) return false;
+  feedback(`${item.name} moved to ${to + 1} of ${playlist.length}.`);
+  return true;
+}
+
+function startRowDrag(e, row, from) {
+  if (rowDrag || busy || !e.isPrimary || e.button !== 0) return;
+  const handle = e.currentTarget;
+  const list = row.parentElement;
+  handle.setPointerCapture(e.pointerId);
+  const grab = e.clientY - row.getBoundingClientRect().top;
+  // Use the remaining rows' heights so a wrapped scene name does not shift the drop target.
+  const gap = parseFloat(getComputedStyle(list).rowGap);
+  let offset = 0;
+  const midpoints = [];
+  for (const other of list.children) {
+    if (other === row) continue;
+    const height = other.getBoundingClientRect().height;
+    midpoints.push(offset + height / 2);
+    offset += height + gap;
+  }
+  rowDrag = { handle, row, list, from, to: from, pointerId: e.pointerId, startY: e.clientY, grab, midpoints };
+}
+
+function positionRow() {
+  const drag = rowDrag;
+  const { row, list, y, grab, midpoints } = drag;
+  const rect = list.getBoundingClientRect();
+  const top = Math.max(0, Math.min(y - rect.top - grab, rect.height - row.offsetHeight));
+  const index = midpoints.findIndex((mid) => top < mid);
+  drag.to = index === -1 ? midpoints.length : index;
+  // Odd orders fit between the even orders of the stationary rows.
+  row.style.order = 2 * drag.to + (drag.to > drag.from ? 1 : -1);
+  row.style.transform = `translateY(${top - row.offsetTop}px)`;
+  const edge = 64;
+  const speed = y < edge && rect.top < 0 ? y - edge
+    : y > innerHeight - edge && rect.bottom > innerHeight ? y - innerHeight + edge : 0;
+  if (speed) {
+    const before = scrollY;
+    window.scrollBy(0, Math.sign(speed) * Math.ceil(Math.abs(speed) / 5));
+    if (scrollY !== before) drag.frame = requestAnimationFrame(positionRow);
+  }
+}
+
+function endRowDrag() {
+  if (!rowDrag) return;
+  const { handle, row, list, pointerId, frame } = rowDrag;
+  rowDrag = null;
+  cancelAnimationFrame(frame);
+  if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+  list.classList.remove("reordering");
+  row.classList.remove("dragging");
+  row.style.transform = "";
+}
+
+function cancelRowDrag() {
+  if (!rowDrag) return;
+  for (const child of rowDrag.list.children) child.style.order = "";
+  endRowDrag();
+}
+
+$("#playlist").addEventListener("pointermove", (e) => {
+  if (e.pointerId !== rowDrag?.pointerId) return;
+  const { row, list, startY } = rowDrag;
+  if (!row.classList.contains("dragging")) {
+    if (Math.abs(e.clientY - startY) < 5) return;
+    [...list.children].forEach((child, i) => { child.style.order = 2 * i; });
+    list.classList.add("reordering");
+    row.classList.add("dragging");
+  }
+  rowDrag.y = e.clientY;
+  cancelAnimationFrame(rowDrag.frame);
+  positionRow();
+});
+$("#playlist").addEventListener("pointerup", async (e) => {
+  if (e.pointerId !== rowDrag?.pointerId) return;
+  const { from, to, list, row } = rowDrag;
+  const rect = list.getBoundingClientRect();
+  const inside = e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom;
+  const dragged = row.classList.contains("dragging");
+  if (!dragged || !inside || from === to) {
+    cancelRowDrag();
+    if (!dragged) feedback("Drag the handle up or down to move this scene.");
+    return;
+  }
+  // Keep the drop position until the server returns the saved order.
+  endRowDrag();
+  await moveScene(from, to);
+  if (row.isConnected) {
+    for (const child of list.children) child.style.order = "";
+  }
+});
+for (const event of ["pointercancel", "lostpointercapture"]) {
+  $("#playlist").addEventListener(event, (e) => {
+    if (e.pointerId === rowDrag?.pointerId) cancelRowDrag();
+  });
+}
+window.addEventListener("blur", cancelRowDrag);
+window.addEventListener("resize", cancelRowDrag);
+
+function sceneEdits(draft) {
+  return {
+    colors: draft.colors, timeline: draft.timeline, lan_playback: !!draft.timeline && draft.lanPlayback,
+    follower_scenes: draft.followerScenes, follower_effects: draft.followerEffects,
+    follower_fixed: draft.followerFixed, length_seconds: draft.length,
+  };
+}
+
+function hasUnsavedEdits() {
+  return editing && (editing.analysis || JSON.stringify(sceneEdits(editing)) !== editing.original);
+}
+
+function canDiscardEdits() {
+  return !hasUnsavedEdits() || confirm(`Discard unsaved changes to "${editing.name}"?`);
+}
+
+function openEditor(index) {
+  const item = group().playlist[index];
+  editing = {
+    index, key: sceneKey(item), name: item.name, colors: [...item.colors], timeline: item.timeline ? structuredClone(item.timeline) : null,
+    lanPlayback: !!item.lan_playback, followerScenes: { ...item.follower_scenes },
+    followerEffects: { ...item.follower_effects }, followerFixed: [...(item.follower_fixed || [])],
+    length: item.length_seconds || null, position: 0,
+  };
+  editing.original = JSON.stringify(sceneEdits(editing));
+  $("#editor-title").textContent = item.name;
+  $("#editor-feedback").hidden = true;
+  buildEditor();
+  editorDialog.showModal();
+  $(".editor-body").scrollTop = 0;
+}
+
+function updateEditor(g) {
+  const { index, key } = editing;
+  const item = g.playlist[index];
+  const changed = !item || sceneKey(item) !== key;
+  const fields = editorDialog.querySelector(".editor-fields");
+  fields.disabled = !connected || changed;
+  $(".act-save").disabled = fields.disabled || !!editing.analysis;
+  if (changed) {
+    $("#item-info").textContent = "The playlist changed. Close this dialog and reopen the scene.";
+    return;
+  }
+  $("#item-info").textContent = `${item.kind === "diy" ? "DIY" : "Govee"} scene · ${index + 1} of ${g.playlist.length}`;
+  $(".act-up").disabled = index === 0;
+  $(".act-down").disabled = index === g.playlist.length - 1;
+  const length = fields.querySelector(".item-length select");
+  const label = `Group default (${fmtLength(g.step_seconds)})`;
+  if (length.options[0].text !== label) length.options[0].text = label;
+  fields.querySelectorAll(".follower-choice select:not(:disabled)").forEach((select) =>
+    updateFollowerDefault(select, g.follower_defaults || {}));
+  fields.dispatchEvent(new Event("followerchange"));
+}
+
+function buildEditor() {
+  const g = group();
   const draft = editing;
-  const editor = row.querySelector(".editor");
-  editor.querySelector(".editor-title").textContent = g.playlist[i].name;
-  editor.hidden = false;
+  const editor = $("#editor-template").content.firstElementChild.cloneNode(true);
+  $(".editor-body").replaceChildren(editor);
   const colorsEl = editor.querySelector(".editor-colors");
   const addBtn = editor.querySelector(".act-add-color");
   const draw = () => {
@@ -411,7 +613,7 @@ function buildEditor(row, g, i) {
       const chip = document.createElement("div");
       chip.className = "color-chip";
       chip.innerHTML = `<input type="color" value="${c}" aria-label="Color ${k + 1}"><code>${c}</code>
-        <button type="button" title="Remove color" aria-label="Remove color">×</button>`;
+        <button type="button" title="Remove color" aria-label="Remove color ${k + 1}">×</button>`;
       const input = chip.querySelector("input");
       input.addEventListener("input", () => {
         draft.colors[k] = input.value.toUpperCase();
@@ -419,7 +621,11 @@ function buildEditor(row, g, i) {
       });
       const remove = chip.querySelector("button");
       remove.disabled = draft.colors.length === 1;
-      remove.addEventListener("click", () => { draft.colors.splice(k, 1); draw(); });
+      remove.addEventListener("click", () => {
+        draft.colors.splice(k, 1);
+        draw();
+        colorsEl.children[Math.min(k, draft.colors.length - 1)].querySelector("input").focus();
+      });
       colorsEl.appendChild(chip);
     });
     const preview = editor.querySelector(".photo-preview");
@@ -455,56 +661,72 @@ function buildEditor(row, g, i) {
       colorsFromPhoto(file, draft);
     }
   });
-  addBtn.addEventListener("click", () => { draft.colors.push("#FFFFFF"); draw(); });
-  editor.querySelector(".act-cancel").addEventListener("click", closeEditor);
-  editor.querySelector(".act-save").addEventListener("click", async () => {
-    const playlist = clonePlaylist(g);
-    playlist[i].colors = [...draft.colors];
-    playlist[i].timeline = draft.timeline || null;
-    playlist[i].lan_playback = !!draft.timeline && draft.lanPlayback;
-    playlist[i].follower_scenes = draft.followerScenes;
-    playlist[i].follower_effects = draft.followerEffects;
-    playlist[i].follower_fixed = draft.followerFixed;
-    playlist[i].length_seconds = draft.length;
-    if (await savePlaylist(playlist) && editing === draft) closeEditor();
+  addBtn.addEventListener("click", () => {
+    draft.colors.push("#FFFFFF");
+    draw();
+    colorsEl.lastElementChild.querySelector("input").focus();
   });
-  const move = (delta) => {
+  const move = async (delta) => {
+    const i = draft.index;
     const j = i + delta;
-    const playlist = clonePlaylist(g);
-    [playlist[i], playlist[j]] = [playlist[j], playlist[i]];
-    draft.index = j;
-    savePlaylist(playlist);
+    if (await moveScene(i, j) && editing === draft) {
+      draft.index = j;
+      updateEditor(group());
+      const button = delta < 0 ? up : down;
+      const fallback = delta < 0 ? down : up;
+      (button.disabled ? fallback : button).focus({ preventScroll: true });
+    }
   };
   const up = editor.querySelector(".act-up");
   const down = editor.querySelector(".act-down");
-  up.disabled = i === 0;
-  down.disabled = i === g.playlist.length - 1;
   up.addEventListener("click", () => move(-1));
   down.addEventListener("click", () => move(1));
-  editor.querySelector(".act-remove").addEventListener("click", () => {
-    if (!confirm(`Remove "${g.playlist[i].name}" from the playlist?`)) return;
-    const playlist = clonePlaylist(g);
-    playlist.splice(i, 1);
-    closeEditor();
-    savePlaylist(playlist);
+  editor.querySelector(".act-remove").addEventListener("click", async () => {
+    if (!confirm(`Remove "${draft.name}" from the playlist?${hasUnsavedEdits() ? " Unsaved edits will be lost." : ""}`)) return;
+    const playlist = clonePlaylist(group());
+    playlist.splice(draft.index, 1);
+    if (await savePlaylist(playlist) && editing === draft) {
+      closeEditor();
+      feedback("Scene removed.");
+    }
   });
+  updateEditor(g);
 }
+
+$(".act-save").addEventListener("click", async () => {
+  const draft = editing;
+  const playlist = clonePlaylist(group());
+  Object.assign(playlist[draft.index], sceneEdits(draft));
+  if (await savePlaylist(playlist) && editing === draft) {
+    closeEditor();
+    feedback("Scene saved.");
+  }
+});
+
+function cancelEditor(event) {
+  event.preventDefault();
+  if (!editorDialog.inert && canDiscardEdits()) closeEditor();
+}
+
+editorDialog.addEventListener("cancel", cancelEditor);
+$(".editor-close").addEventListener("click", cancelEditor);
+$(".act-cancel").addEventListener("click", cancelEditor);
 
 function discardEditor() {
-  if (editing && editing.photo) URL.revokeObjectURL(editing.photo.url);
-  editing?.analysis?.abort();
+  if (!editing) return;
+  if (editing.photo) URL.revokeObjectURL(editing.photo.url);
+  editing.analysis?.abort();
   editing = null;
-}
-
-function redrawPlaylist() {
-  playlistKey = "";
-  const g = group();
-  if (g) renderPlaylist(g);
+  editorDialog.close();
+  $(".editor-body").replaceChildren();
 }
 
 function closeEditor() {
+  const index = editing?.index;
   discardEditor();
-  redrawPlaylist();
+  const list = $("#playlist");
+  const row = list.children[index] || list.lastElementChild;
+  (row?.querySelector(".act-edit") || $("#btn-add-scene")).focus();
 }
 
 // Options for a scene length select. Keeps a saved length that isn't in the list.
@@ -518,10 +740,10 @@ const FOLLOWER_EFFECT_HELP = {
   "sweep-down": "Moves a band of color from top to bottom. Each pass takes 2 seconds.",
   "sweep-up": "Moves a band of color from bottom to top. Each pass takes 2 seconds.",
   fade: "Brightens and dims the item's colors together. Each cycle takes 2 seconds.",
-  mix: `Shifts the item's colors by one permanent-light segment every ${MIX_SECONDS.mix} seconds.`,
-  "blocks-right": "Moves a band of color right by one block every 2 seconds. Each block has 8 icicle strands.",
-  "blocks-left": "Moves a band of color left by one block every 2 seconds. Each block has 8 icicle strands.",
-  "blocks-mix": `Shifts the item's colors by one block of 8 icicle strands every ${MIX_SECONDS["blocks-mix"]} seconds.`,
+  mix: `Shifts colors by one segment every ${MIX_SECONDS.mix} seconds.`,
+  "blocks-right": "Moves right by 8 strands every 2 seconds.",
+  "blocks-left": "Moves left by 8 strands every 2 seconds.",
+  "blocks-mix": `Shifts colors in blocks of 8 strands every ${MIX_SECONDS["blocks-mix"]} seconds.`,
 };
 const FIXED_FOLLOWER_HELP = "Uses the playlist item's colors instead of a follower scene or effect.";
 
@@ -549,7 +771,7 @@ function updateFollowerDefault(select, defaults) {
   if (select.value === "") {
     const description = scene ? followerSceneHelp(scene.kind)
       : effect ? followerEffectHelp(effect) : FIXED_FOLLOWER_HELP;
-    setFollowerHelp(select, `Uses the group choice: ${name}. ${description}`);
+    setFollowerHelp(select, description);
   }
 }
 
@@ -617,20 +839,23 @@ function setFollowerChoice(choices, id, value, scenes) {
   else if (value.startsWith("scene:")) choices.follower_scenes[id] = scenes[Number(value.slice(6))];
 }
 
-function renderFollowerDefaults(g) {
+function renderFollowerDefaults(g, reset = false) {
   const panel = $("#follower-defaults");
   $("#follower-defaults-field").hidden = !g.followers.length;
   const key = JSON.stringify([g.id, g.followers, g.follower_defaults]);
-  if (panel.dataset.key === key || panel.contains(document.activeElement)) return;
+  if (!reset && panel.dataset.key === key) return;
+  const focused = panel.contains(document.activeElement) ? document.activeElement.dataset.followerId : null;
   panel.dataset.key = key;
   panel.innerHTML = "";
   const d = g.follower_defaults || {};
   g.followers.forEach((f) => {
-    panel.append(followerSelect(f, d, (value, scenes) => {
+    const row = followerSelect(f, d, (value, scenes) => {
       const choices = { follower_scenes: { ...d.follower_scenes }, follower_effects: { ...d.follower_effects } };
       setFollowerChoice(choices, f.id, value, scenes);
-      updateGroup(choices);
-    }));
+      saveSetting(choices);
+    });
+    panel.append(row);
+    if (f.id === focused) queueMicrotask(() => row.querySelector("select").focus({ preventScroll: true }));
   });
 }
 
@@ -638,8 +863,8 @@ function buildFollowerScenes(editor, g, draft) {
   const panel = editor.querySelector(".follower-scenes");
   panel.innerHTML = "";
   if (!g.followers.length) return;
-  const heading = document.createElement("div");
-  heading.innerHTML = '<span class="label">Follower lights</span>';
+  const heading = document.createElement("h3");
+  heading.textContent = "Follower lights";
   panel.append(heading);
   const choices = { follower_scenes: draft.followerScenes, follower_effects: draft.followerEffects,
                     follower_fixed: draft.followerFixed };
@@ -647,7 +872,22 @@ function buildFollowerScenes(editor, g, draft) {
     panel.append(followerSelect(f, choices, (value, scenes) => {
       setFollowerChoice(choices, f.id, value, scenes);
       draft.followerFixed = choices.follower_fixed;
+      editor.dispatchEvent(new Event("followerchange"));
     }));
+  });
+}
+
+// Followers that play an item's video timeline, by the same rules as follower_choices() in app.py:
+// a Govee scene or a supported LAN effect, from the item or else the group, wins over the timeline.
+function timelineFollowers(g, draft) {
+  const item = { follower_scenes: draft.followerScenes, follower_effects: draft.followerEffects };
+  const defaults = g.follower_defaults || {};
+  return g.followers.filter((f) => {
+    if (draft.followerFixed?.includes(f.id)) return true;
+    const choice = (source) => source.follower_scenes?.[f.id] ? "scene"
+      : source.follower_effects?.[f.id] ? (f.effects?.includes(source.follower_effects[f.id]) ? "effect" : "none") : null;
+    const effective = choice(item) ?? choice(defaults);
+    return !effective || effective === "none";
   });
 }
 
@@ -667,7 +907,7 @@ async function analyzeMotion(draft, file) {
   if (file.size > 64 * 1024 * 1024) {
     draft.motionStatus = "Choose a file up to 64 MiB.";
     draft.motionError = true;
-    redrawPlaylist();
+    buildEditor();
     return;
   }
   const controller = new AbortController();
@@ -675,7 +915,7 @@ async function analyzeMotion(draft, file) {
   draft.previewStart = null;
   draft.motionStatus = "Analyzing the clip…";
   draft.motionError = false;
-  redrawPlaylist();
+  buildEditor();
   try {
     const result = await analyzeClip(file, controller.signal);
     draft.timeline = result;
@@ -688,7 +928,7 @@ async function analyzeMotion(draft, file) {
     }
   } finally {
     draft.analysis = null;
-    if (editing === draft) redrawPlaylist();
+    if (editing === draft) buildEditor();
   }
 }
 
@@ -747,8 +987,8 @@ const captureName = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").rep
 
 async function openBulkCapture() {
   const g = group();
-  if (!g?.playlist.length) return;
-  closeEditor();
+  if (!g?.playlist.length || !canDiscardEdits()) return;
+  if (editing) closeEditor();
   camera.draft = null;
   let saved = new Set();
   try {
@@ -856,7 +1096,7 @@ async function recordClip(index, label) {
   const type = CAPTURE_TYPES.find((t) => MediaRecorder.isTypeSupported(t));
   if (!type) throw new Error("This browser can't record video.");
   cameraStatus(`${label}: starting the scene…`);
-  await command("goto", { index });
+  if (!await command("goto", { index })) throw new Error("Could not start the scene. Check the connection and try again.");
   await new Promise((resolve) => setTimeout(resolve, CAPTURE_START_DELAY_MS));
   if (camera.cancelled || camera.bulk?.stopped || !camera.stream) return null;
   const chunks = [];
@@ -919,7 +1159,7 @@ function applySingleReview() {
   draft.motionStatus = `${result.timeline.cues.length} color cues ready. Preview or edit them, then select Save.`;
   draft.motionError = false;
   closeCamera();
-  redrawPlaylist();
+  buildEditor();
 }
 
 // Analyze the videos saved by an earlier capture again, without the camera or the lights.
@@ -1217,20 +1457,23 @@ $("#camera-dialog").addEventListener("close", closeCamera);
 function buildMotionEditor(editor, draft) {
   if (!data.animation_prototype) return null;
   const panel = editor.querySelector(".motion-editor");
-  const save = editor.querySelector(".act-save");
   const input = panel.querySelector(".motion-input");
   const upload = panel.querySelector(".act-motion");
   const status = panel.querySelector(".motion-status");
   const content = panel.querySelector(".motion-content");
   panel.hidden = false;
+  panel.open = !!(draft.timelineOpen || draft.analysis || draft.motionStatus);
+  panel.addEventListener("toggle", () => { draft.timelineOpen = panel.open; });
   const timeline = draft.timeline;
+  const state = panel.querySelector(".motion-state");
+  state.textContent = timeline ? "" : "· None";
   content.hidden = !timeline;
   status.hidden = !draft.motionStatus;
   status.textContent = draft.motionStatus || "";
   status.classList.toggle("error", !!draft.motionError);
   const cameraButton = panel.querySelector(".act-camera");
   cameraButton.hidden = !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined";
-  save.disabled = upload.disabled = cameraButton.disabled = !!draft.analysis;
+  upload.disabled = cameraButton.disabled = !!draft.analysis;
   upload.addEventListener("click", () => input.click());
   cameraButton.addEventListener("click", () => openCamera(draft));
   const analyzeFile = (file) => analyzeMotion(draft, file);
@@ -1241,16 +1484,32 @@ function buildMotionEditor(editor, draft) {
   const preview = panel.querySelector(".act-preview");
   const timer = panel.querySelector(".motion-time");
   const toggle = panel.querySelector(".motion-lan");
+  const note = panel.querySelector(".motion-note");
   slider.max = timeline.duration_ms - 1;
-  toggle.checked = draft.lanPlayback;
-  toggle.addEventListener("change", () => { draft.lanPlayback = toggle.checked; });
-  panel.querySelector(".motion-palette .swatches").innerHTML = swatches(timeline.palette);
+  toggle.checked = !!draft.lanPlayback;
+  const updateState = () => {
+    const g = group();
+    if (!g || !panel.isConnected) return;
+    const users = timelineFollowers(g, draft);
+    const length = `· ${Math.round(timeline.duration_ms / 1000)} s`;
+    note.hidden = !g.followers.length || users.length === g.followers.length;
+    const message = !users.length
+      ? "All followers use effects or scenes. Select Fixed colors for a follower to let it play this timeline."
+      : `${draft.lanPlayback ? "Plays" : "If enabled, plays"} only on ${users.map((f) => f.name).join(", ")}. Other followers use effects or scenes.`;
+    if (note.textContent !== message) note.textContent = message;
+    const summary = !draft.lanPlayback ? `${length}, preview only`
+      : !users.length ? `${length}, not used` : `${length}, plays on ${users.length} of ${g.followers.length} followers`;
+    if (state.textContent !== summary) state.textContent = summary;
+  };
+  toggle.addEventListener("change", () => { draft.lanPlayback = toggle.checked; updateState(); });
+  editor.addEventListener("followerchange", updateState);
+  updateState();
   panel.querySelector(".act-clear-motion").addEventListener("click", () => {
     draft.timeline = null;
     draft.lanPlayback = false;
     draft.previewStart = null;
     draft.motionStatus = "";
-    redrawPlaylist();
+    buildEditor();
   });
   const colors = panel.querySelector(".motion-colors");
   let cue;
@@ -1422,22 +1681,29 @@ async function colorsFromPhoto(file, draft) {
       draft.colors = colors;
       draft.photo = { url, note: `Found ${colors.length} color${colors.length === 1 ? "" : "s"}. Change them if you want, then select Save.` };
     }
-    redrawPlaylist();
+    buildEditor();
   } catch (err) {
     flashError(err.message);
   }
 }
 
 function renderEvents(g) {
-  $("#events").innerHTML = g.events.map((e) => {
+  const events = $("#events");
+  const key = JSON.stringify(g.events);
+  if (events.dataset.key === key) return;
+  events.dataset.key = key;
+  const errors = g.events.filter((e) => e.level === "error").length;
+  $("#activity-errors").hidden = !errors;
+  $("#activity-errors").textContent = `${errors} recent error${errors === 1 ? "" : "s"}`;
+  events.innerHTML = g.events.map((e) => {
     const t = new Date(e.time * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
     return `<li><time>${t}</time><span class="${e.level === "error" ? "error" : ""}">${escapeHtml(e.text)}</span></li>`;
-  }).join("");
+  }).join("") || "<li>No activity yet.</li>";
 }
 
 function tick() {
   const g = group();
-  if (!g) return;
+  if (!g || !connected) return;
   $("#followers").querySelectorAll('[data-preview-effect="mix"], [data-preview-effect="blocks-mix"]').forEach(updatePalettePreview);
   let remaining = g.remaining;
   if (remaining != null && g.status === "playing") {
@@ -1452,6 +1718,10 @@ function tick() {
 
 /* ---------- group dialog ---------- */
 function openGroupDialog(groupId) {
+  $(".group-options").open = false;
+  if (!canDiscardEdits()) return;
+  if (editing) closeEditor();
+  if (group()) $(".group-options summary").focus({ preventScroll: true });
   dialogGroupId = groupId;
   const g = groupId ? data.groups.find((x) => x.id === groupId) : null;
   $("#dialog-title").textContent = g ? `Edit ${g.name}` : "New group";
@@ -1504,7 +1774,10 @@ $("#group-form").addEventListener("submit", async (e) => {
       !confirm("Changing the lead light removes playlist scenes that the new light doesn't have. Continue?")) return;
   const path = dialogGroupId ? `/api/groups/${encodeURIComponent(dialogGroupId)}` : "/api/groups";
   const result = await act(path, body, { onError: err });
-  if (result) $("#group-dialog").close();
+  if (result) {
+    $("#group-dialog").close();
+    feedback(dialogGroupId ? "Group saved." : "Group created.");
+  }
 });
 
 $("#btn-delete-group").addEventListener("click", async () => {
@@ -1515,20 +1788,52 @@ $("#btn-delete-group").addEventListener("click", async () => {
   });
   if (result) {
     $("#group-dialog").close();
-    selectedId = null;
-    apply(result);
+    feedback("Group deleted.");
   }
 });
 document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => $("#group-dialog").close()));
 
 /* ---------- events ---------- */
 
+function setConnected(online) {
+  if (!online) cancelRowDrag();
+  const reconnecting = online && !connected && data;
+  connected = online;
+  $("#connection").hidden = online;
+  $("#dashboard").disabled = !online;
+  $(".group-options").inert = !online;
+  for (const dialog of document.querySelectorAll("dialog")) {
+    const warning = dialog.querySelector(".offline-message");
+    if (!online && !warning) {
+      const el = document.createElement("div");
+      el.className = "offline-message notice error";
+      el.setAttribute("role", "alert");
+      el.textContent = "Disconnected. Waiting to reconnect…";
+      dialog.querySelector(".dialog-head").after(el);
+    } else if (online) warning?.remove();
+  }
+  $("#btn-save-group").disabled = $("#btn-delete-group").disabled = !online;
+  $("#camera-start").inert = !online;
+  if (editing) updateEditor(group());
+  if (reconnecting) {
+    feedback("Reconnected.");
+    if ($("#follower-defaults select:disabled")) $("#follower-defaults").dataset.key = "";
+    if (editing && $(".editor .follower-choice select:disabled")) buildEditor();
+  }
+}
+
 async function poll() {
+  const version = requestVersion;
   try {
-    apply(await api("/api/state"));
-    $("#connection").hidden = true;
-  } catch {
-    $("#connection").hidden = false;
+    if (busy) return;
+    const next = await api("/api/state", undefined, AbortSignal.timeout(10000));
+    if (version !== requestVersion) return;
+    if (!connected) setConnected(true);
+    apply(next);
+  } catch (err) {
+    if (version !== requestVersion) return;
+    if (connected || $("#connection").hidden) console.error("Cannot refresh the light show:", err);
+    setConnected(false);
   } finally {
     setTimeout(poll, group()?.animation?.targets.length ? 300 : 1500);
   }
@@ -1550,29 +1855,82 @@ $("#scene-name").addEventListener("change", async (e) => {
 $("#btn-prev").addEventListener("click", () => command("prev"));
 $("#btn-next").addEventListener("click", () => command("next"));
 $("#btn-stop").addEventListener("click", () => command("stop"));
-$("#duration").addEventListener("change", (e) => updateGroup({ step_seconds: Number(e.target.value) }));
-$("#follow").addEventListener("change", (e) => updateGroup({ follow_schedule: e.target.checked }));
+$("#duration").addEventListener("change", (e) => saveSetting({ step_seconds: Number(e.target.value) }));
+$("#follow").addEventListener("change", (e) => saveSetting({ follow_schedule: e.target.checked }));
+function togglePanel(button, open) {
+  const panel = document.getElementById(button.getAttribute("aria-controls"));
+  panel.hidden = !open;
+  button.setAttribute("aria-expanded", String(open));
+}
+$("#btn-details").addEventListener("click", (e) => {
+  const open = $("#preview-details").hidden;
+  togglePanel(e.currentTarget, open);
+  e.currentTarget.textContent = open ? "Hide details" : "Details";
+});
+$("#btn-add-scene").addEventListener("click", (e) => {
+  const open = $("#add-panel").hidden;
+  togglePanel(e.currentTarget, open);
+  if (open) $("#add-scene").focus();
+});
 $("#btn-add").addEventListener("click", async () => {
   const g = group();
   const scenes = await scenesFor(g.leader.id);
   const scene = scenes[Number($("#add-scene").value)];
-  if (!scene) return;
+  if (!scene || selectedId !== g.id) return;
   if (g.playlist.some((p) => sceneKey(p) === sceneKey(scene)) &&
       !confirm(`${scene.name} is already in the playlist. Add it again?`)) return;
+  if (!canDiscardEdits()) return;
   const playlist = clonePlaylist(g);
-  const colors = ["#FF0000", "#FFF0E0"];
-  playlist.push({ kind: scene.kind, name: scene.name, value: scene.value, enabled: true, colors });
-  discardEditor();
-  editing = { index: playlist.length - 1, colors: [...colors], position: 0 };
-  savePlaylist(playlist);
+  playlist.push({ kind: scene.kind, name: scene.name, value: scene.value, enabled: true, colors: ["#FF0000", "#FFF0E0"] });
+  if (await savePlaylist(playlist) && selectedId === g.id) {
+    togglePanel($("#btn-add-scene"), false);
+    openEditor(playlist.length - 1);
+    feedback("Scene added.");
+  }
+});
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  const toggle = $("#theme-toggle");
+  toggle.setAttribute("aria-checked", String(theme === "dark"));
+  toggle.title = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+  $('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+}
+applyTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark");
+$("#theme-toggle").addEventListener("click", () => {
+  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(theme);
+  try { localStorage.setItem("theme", theme); } catch { /* The choice lasts until the page reloads. */ }
 });
 $("#btn-new-group").addEventListener("click", () => openGroupDialog(null));
 $("#btn-empty-new").addEventListener("click", () => openGroupDialog(null));
 $("#btn-edit-group").addEventListener("click", () => openGroupDialog(selectedId));
+document.addEventListener("click", (e) => {
+  if (!e.target.closest(".group-options")) $(".group-options").open = false;
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || $("dialog[open]")) return;
+  if (rowDrag) return cancelRowDrag();
+  if ($(".group-options").open) {
+    $(".group-options").open = false;
+    $(".group-options summary").focus();
+  } else if (e.target.closest("#add-panel")) {
+    togglePanel($("#btn-add-scene"), false);
+    $("#btn-add-scene").focus();
+  }
+});
+window.addEventListener("beforeunload", (e) => {
+  if (!hasUnsavedEdits()) return;
+  e.preventDefault();
+  e.returnValue = true;
+});
 window.addEventListener("hashchange", () => {
-  discardEditor();
-  selectedId = decodeURIComponent(location.hash.slice(1));
-  playlistKey = "";
+  const id = decodeURIComponent(location.hash.slice(1));
+  if (id === selectedId || !data?.groups.length) return;
+  if (!canDiscardEdits()) {
+    history.replaceState(null, "", `#${encodeURIComponent(selectedId)}`);
+    return;
+  }
+  selectGroup(data.groups.some((g) => g.id === id) ? id : data.groups[0].id, true);
   render();
 });
 
