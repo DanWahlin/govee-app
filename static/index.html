@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Light Shows</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='9' fill='%23e5484d'/><circle cx='16' cy='16' r='4' fill='%23fff3e6'/></svg>">
+  <link rel="stylesheet" href="/app.css?v=21">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"></div>
+      <div>
+        <h1>Light Shows</h1>
+        <p class="muted">Synced Govee playlists</p>
+      </div>
+    </div>
+    <div class="topbar-status">
+      <span id="simulation" class="pill pill-paused" hidden>Simulated lights</span>
+      <span id="usage" class="usage muted small" title="Govee allows about 10,000 API calls each day"></span>
+      <span id="connection" class="pill pill-error" hidden>Disconnected</span>
+    </div>
+  </header>
+
+  <nav class="tabs-bar" aria-label="Groups">
+    <div id="tabs" class="tabs" role="tablist"></div>
+    <button id="btn-new-group" class="btn btn-small">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
+      New group
+    </button>
+  </nav>
+
+  <section id="empty" class="empty" hidden>
+    <div class="empty-mark" aria-hidden="true"></div>
+    <h2>Create your first group</h2>
+    <p class="muted">Pick a lead light that plays the scenes, then pick the lights that should match its colors.</p>
+    <button id="btn-empty-new" class="btn btn-primary">New group</button>
+  </section>
+
+  <main id="group-view" class="layout" hidden>
+    <section class="card now" aria-labelledby="now-title">
+      <div class="card-head">
+        <h2 id="now-title" class="eyebrow">Now playing</h2>
+        <span class="head-right">
+          <span id="next-up" class="muted small"></span>
+          <span id="status-pill" class="pill">—</span>
+        </span>
+      </div>
+      <div class="now-scene">
+        <select id="scene-name" class="scene-name scene-select" aria-label="Play a playlist scene">
+          <option value="">Nothing playing</option>
+        </select>
+        <div id="scene-swatches" class="swatches large"></div>
+      </div>
+      <div class="progress" aria-hidden="true"><div id="progress-bar" class="progress-bar"></div></div>
+      <div class="progress-meta small muted">
+        <span id="elapsed">—</span>
+        <span id="remaining">—</span>
+      </div>
+      <div class="controls">
+        <button id="btn-prev" class="btn btn-icon" title="Previous scene" aria-label="Previous scene">
+          <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>
+        </button>
+        <button id="btn-main" class="btn btn-primary btn-wide">Start show</button>
+        <button id="btn-next" class="btn btn-icon" title="Next scene" aria-label="Next scene">
+          <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5l11 7-11 7z"/></svg>
+        </button>
+        <button id="btn-stop" class="btn btn-ghost-danger">Stop &amp; lights off</button>
+      </div>
+      <div id="notice" class="notice" hidden></div>
+    </section>
+
+    <section class="card preview" aria-labelledby="preview-title">
+      <div class="card-head">
+        <h2 id="preview-title" class="eyebrow">Light preview</h2>
+        <button id="btn-edit-group" class="btn btn-small btn-quiet">Edit group</button>
+      </div>
+      <p id="preview-note" class="preview-note muted small"></p>
+      <div class="device">
+        <div class="device-head">
+          <span class="device-name"><span id="leader-name">—</span> <span class="tag">Lead</span></span>
+          <span id="leader-state" class="dot-label"><i class="dot"></i>—</span>
+        </div>
+        <div id="leader-visual" class="lead-visual"><span id="leader-scene">No scene</span></div>
+      </div>
+      <div id="followers"></div>
+    </section>
+
+    <section class="card playlist" aria-labelledby="playlist-title">
+      <div class="card-head">
+        <h2 id="playlist-title" class="eyebrow">Playlist</h2>
+        <div class="head-actions">
+          <select id="add-scene" class="select" aria-label="Scene to add"><option>Loading scenes…</option></select>
+          <button id="btn-add" class="btn btn-small">Add</button>
+          <button id="btn-capture-all" class="btn btn-small" hidden>Colors from video</button>
+        </div>
+      </div>
+      <ol id="playlist" class="playlist-list"></ol>
+      <p id="playlist-empty" class="muted empty-list" hidden>No scenes yet. Pick a scene above and select <b>Add</b>.</p>
+    </section>
+
+    <aside class="side">
+      <section class="card" aria-labelledby="settings-title">
+        <h2 id="settings-title" class="eyebrow">Settings</h2>
+        <div class="field">
+          <span class="label">Scene length</span>
+          <select id="duration" class="select" aria-label="Scene length"></select>
+          <span class="muted small block">Each playlist item can set its own length.</span>
+        </div>
+        <label class="field toggle-row">
+          <span>
+            <span class="label">Follow Govee schedule</span>
+            <span class="muted small block">Start and stop when the lead light turns on or off</span>
+          </span>
+          <input id="follow" type="checkbox" class="switch">
+        </label>
+        <div id="follower-defaults-field" class="field" hidden>
+          <span class="label">Follower lights</span>
+          <div id="follower-defaults" class="follower-scenes follower-defaults"></div>
+          <span class="muted small block">What each follower does by default. Each playlist item can set its own.</span>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="activity-title">
+        <h2 id="activity-title" class="eyebrow">Activity</h2>
+        <ul id="events" class="events"></ul>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="camera-dialog" class="dialog">
+    <div class="dialog-body">
+      <div class="dialog-head">
+        <h2 id="camera-title">Capture from camera</h2>
+        <button type="button" class="btn btn-icon btn-quiet camera-close" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4z"/></svg>
+        </button>
+      </div>
+      <div id="camera-mode" class="segmented camera-mode" role="group" aria-label="Colors from" hidden>
+        <button type="button" data-mode="saved">Use saved videos</button>
+        <button type="button" data-mode="record">Record new videos</button>
+      </div>
+      <label id="camera-field" class="field">
+        <span class="label">Camera</span>
+        <select id="camera-device" class="select"></select>
+      </label>
+      <fieldset id="camera-items" class="camera-list" hidden>
+        <legend id="camera-items-label" class="label">Items</legend>
+        <div class="camera-rows"></div>
+      </fieldset>
+      <video id="camera-video" class="camera-video" autoplay muted playsinline></video>
+      <p id="camera-status" class="muted small" role="status"></p>
+      <fieldset id="camera-review" class="camera-list" hidden>
+        <legend class="label">Review: old colors → new colors</legend>
+        <div class="camera-rows"></div>
+      </fieldset>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn camera-close">Cancel</button>
+        <button type="button" id="camera-stop" class="btn" hidden>Stop</button>
+        <button type="button" id="camera-start" class="btn btn-primary">Play scene and record</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="group-dialog" class="dialog">
+    <form id="group-form" method="dialog">
+      <div class="dialog-head">
+        <h2 id="dialog-title">New group</h2>
+        <button type="button" class="btn btn-icon btn-quiet" data-close aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4z"/></svg>
+        </button>
+      </div>
+      <label class="field">
+        <span class="label">Name</span>
+        <input id="group-name" class="input" maxlength="40" placeholder="For example, Front Yard" required>
+      </label>
+      <label class="field">
+        <span class="label">Lead light</span>
+        <span class="muted small block hint">Plays the scenes in the playlist</span>
+        <select id="group-leader" class="select select-full" required></select>
+      </label>
+      <fieldset class="field">
+        <legend class="label">Follower lights</legend>
+        <span class="muted small block hint">Show the colors you pick for each scene</span>
+        <div id="group-followers" class="device-picker"></div>
+      </fieldset>
+      <div id="dialog-error" class="notice error" hidden></div>
+      <div class="dialog-actions">
+        <button type="button" id="btn-delete-group" class="btn btn-ghost-danger">Delete group</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn" data-close>Cancel</button>
+        <button type="submit" id="btn-save-group" class="btn btn-primary">Create group</button>
+      </div>
+    </form>
+  </dialog>
+
+  <template id="row-template">
+    <li class="row">
+      <div class="row-main">
+        <span class="row-num"></span>
+        <div class="row-text">
+          <div class="row-title"><span class="title-text"></span> <span class="tag tag-kind"></span></div>
+          <div class="swatches"></div>
+        </div>
+        <div class="row-actions">
+          <button class="btn btn-small btn-quiet act-play" title="Play this scene now">Play</button>
+          <button class="btn btn-small btn-quiet act-edit">Edit</button>
+          <input type="checkbox" class="switch act-enabled" title="Include in playlist" aria-label="Include in playlist">
+        </div>
+      </div>
+      <div class="editor" hidden>
+        <div class="photo-preview" hidden>
+          <img alt="Photo used for colors">
+          <div class="photo-info">
+            <span class="photo-title">Colors from photo</span>
+            <span class="muted small photo-note"></span>
+          </div>
+        </div>
+        <label class="follower-scene item-length">
+          <span class="label">Scene length</span>
+          <select class="select"></select>
+        </label>
+        <div class="follower-scenes"></div>
+        <div class="editor-colors"></div>
+        <section class="motion-editor" hidden>
+          <div class="motion-heading">
+            <div>
+              <span class="label">Follower animation</span>
+              <span class="muted small">Use an original GIF or a video of one full loop. Keep the net tight in the frame.</span>
+            </div>
+            <button type="button" class="btn btn-small act-camera" hidden>From camera</button>
+            <button type="button" class="btn btn-small act-motion">From GIF or video</button>
+            <input type="file" accept=".gif,.mp4,.mov,image/gif,video/mp4,video/quicktime" class="motion-input" hidden>
+          </div>
+          <p class="motion-status muted small" role="status" hidden></p>
+          <div class="motion-content" hidden>
+            <div class="motion-palette"><span class="muted small">Detected colors</span><div class="swatches"></div></div>
+            <div class="motion-scrub">
+              <button type="button" class="btn btn-small btn-quiet act-preview">Preview</button>
+              <input type="range" class="motion-position" min="0" value="0" step="1" aria-label="Timeline position">
+              <output class="motion-time"></output>
+            </div>
+            <div class="motion-colors"></div>
+            <div class="motion-footer">
+              <label class="motion-toggle"><input type="checkbox" class="motion-lan"> Play on followers over LAN</label>
+              <button type="button" class="btn btn-small btn-quiet danger act-clear-motion">Remove timeline</button>
+            </div>
+            <p class="muted small motion-hint">Preview does not control lights. LAN playback uses the Whole light color, at up to two changes per second, when this scene next plays.</p>
+          </div>
+        </section>
+        <div class="editor-actions">
+          <button class="btn btn-small btn-quiet act-add-color">Add color</button>
+          <button class="btn btn-small btn-quiet act-photo" title="Find colors in a photo of the lights">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4 7.2 6H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-3.2L15 4zm3 4a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg>
+            From photo
+          </button>
+          <input type="file" accept="image/*" class="photo-input" hidden>
+          <span class="spacer"></span>
+          <button class="btn btn-small btn-quiet act-up" title="Move up" aria-label="Move up">↑</button>
+          <button class="btn btn-small btn-quiet act-down" title="Move down" aria-label="Move down">↓</button>
+          <button class="btn btn-small btn-quiet danger act-remove">Remove</button>
+          <button class="btn btn-small btn-quiet act-cancel">Cancel</button>
+          <button class="btn btn-small btn-primary act-save">Save</button>
+        </div>
+      </div>
+    </li>
+  </template>
+
+  <script src="/app.js?v=28"></script>
+</body>
+</html>

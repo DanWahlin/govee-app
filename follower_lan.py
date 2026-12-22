@@ -1,0 +1,119 @@
+"""LAN color output for follower lights, using Govee's documented LAN API (UDP)."""
+import base64
+from functools import reduce
+import json
+import socket
+import threading
+import time
+
+SCAN_ADDRESS = ("239.255.255.250", 4001)
+REPLY_PORT = 4002
+COMMAND_PORT = 4003
+SCAN_SECONDS = 6
+SCAN_REPEAT_SECONDS = 0.4
+# A segment frame carries 3 bytes per segment in a packet whose length field is one byte.
+MAX_FRAME_SEGMENTS = 84
+
+
+def _message(cmd, data):
+    return json.dumps({"msg": {"cmd": cmd, "data": data}}).encode()
+
+
+def _segment_packet(*body):
+    """Wrap a binary segment-mode command (with its XOR checksum) as a LAN message."""
+    data = bytes(body)
+    data += bytes([reduce(lambda a, b: a ^ b, data, 0)])
+    return _message("razer", {"pt": base64.b64encode(data).decode()})
+
+
+def _segment_mode_packet(on):
+    return _segment_packet(0xBB, 0x00, 0x01, 0xB1, int(on))
+
+
+def _segment_frame_packet(colors):
+    colors = colors[:MAX_FRAME_SEGMENTS]
+    return _segment_packet(0xBB, 0x00, 3 * len(colors) + 2, 0xB0, 0x00, len(colors),
+                           *[c for rgb in colors for c in rgb])
+
+
+def _block_packet(rgb, mask):
+    """One ptReal command that sets every block (segment) in the bit mask to one color."""
+    data = bytes([0x33, 0x05, 0x15, 0x01, *rgb, 0, 0, 0, 0, 0, mask & 0xFF, mask >> 8]).ljust(19, b"\0")
+    data += bytes([reduce(lambda a, b: a ^ b, data, 0)])
+    # Some lights apply only the first command in a message, so send one per message.
+    return _message("ptReal", {"command": [base64.b64encode(data).decode()]})
+
+
+class FollowerLan:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.addresses = {}
+        self.sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+
+    def _scan(self, wanted):
+        found = {}
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as replies:
+            replies.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                replies.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            replies.bind(("", REPLY_PORT))
+            replies.settimeout(0.2)
+            deadline = time.monotonic() + SCAN_SECONDS
+            next_scan = 0
+            while time.monotonic() < deadline and not (wanted and wanted <= found.keys()):
+                if time.monotonic() >= next_scan:
+                    self.sender.sendto(_message("scan", {"account_topic": "reserve"}), SCAN_ADDRESS)
+                    next_scan = time.monotonic() + SCAN_REPEAT_SECONDS
+                try:
+                    packet, (ip, _) = replies.recvfrom(4096)
+                    found[json.loads(packet)["msg"]["data"]["device"].upper()] = ip
+                except (socket.timeout, ValueError, KeyError, TypeError):
+                    pass
+        return found
+
+    def discover(self, wanted=()):
+        """Return the IDs of lights that answer a LAN scan, and an error message or None."""
+        wanted = {w.upper() for w in wanted}
+        try:
+            with self.lock:
+                self.addresses.update(self._scan(wanted))
+                return set(self.addresses) if not wanted else wanted & set(self.addresses), None
+        except OSError as err:
+            return set(), f"LAN discovery failed: {err}"
+
+    def _send(self, device_ids, packet):
+        """Send a packet to each light. UDP has no reply, so only local send errors appear."""
+        results = {}
+        for device_id in device_ids:
+            ip = self.addresses.get(device_id.upper())
+            if not ip:
+                results[device_id] = "Not found on the LAN"
+                continue
+            try:
+                self.sender.sendto(packet, (ip, COMMAND_PORT))
+                results[device_id] = None
+            except OSError as err:
+                results[device_id] = str(err)
+        return results
+
+    def paint(self, device_ids, color):
+        """Send one color to each whole light."""
+        rgb = int(color[1:], 16)
+        return self._send(device_ids, _message("colorwc", {
+            "color": {"r": rgb >> 16, "g": (rgb >> 8) & 255, "b": rgb & 255}, "colorTemInKelvin": 0}))
+
+    def segment_mode(self, device_ids, on):
+        """Turn per-segment frame mode on or off. Off returns the light to its normal control."""
+        return self._send(device_ids, _segment_mode_packet(on))
+
+    def paint_segments(self, device_id, colors):
+        """Send one frame: an (r, g, b) tuple per segment."""
+        return self._send([device_id], _segment_frame_packet(colors))[device_id]
+
+    def paint_blocks(self, device_id, rgb, blocks):
+        """Set the listed blocks (segment numbers) of one light to one color."""
+        return self._send([device_id], _block_packet(rgb, sum(1 << b for b in blocks)))[device_id]
+
+    def close(self):
+        self.sender.close()

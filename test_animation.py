@@ -1,0 +1,505 @@
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import av
+from PIL import Image
+
+from animation import analyze, cue_at, save_clip, validate_timeline
+from app import GroupShow, Hub
+from effects import effect_frame
+
+NET = "00:00:00:00:00:00:00:01"
+ICICLES = "00:00:00:00:00:00:00:02"
+PERMANENT = "00:00:00:00:00:00:00:03"
+
+
+def gif_fixture():
+    first = Image.new("RGB", (30, 12), "#FF0000")
+    first.paste("#00FF00", (10, 0, 20, 12))
+    first.paste("#0000FF", (20, 0, 30, 12))
+    media = io.BytesIO()
+    first.save(media, format="GIF", save_all=True, duration=[500, 40, 460],
+               append_images=[Image.new("RGB", first.size, c) for c in ("#FF00FF", "#FFFFFF")])
+    media.seek(0)
+    return media
+
+
+class TabletopCloud:
+    calls_today = 0
+
+    def __init__(self):
+        self.calls = []
+        self.power_state = {}
+
+    def devices(self):
+        def cap(name):
+            return {"instance": name}
+
+        def segment_cap(count):
+            return {"instance": "segmentedColorRgb", "parameters": {
+                "fields": [{"fieldName": "segment", "elementRange": {"max": count - 1}}],
+            }}
+
+        return [
+            {"device": NET, "sku": "H8811", "deviceName": "Demo net",
+             "capabilities": [cap("powerSwitch"), cap("diyScene")]},
+            {"device": ICICLES, "sku": "H80D1", "deviceName": "Demo icicles",
+             "capabilities": [cap("powerSwitch"), cap("colorRgb"), segment_cap(10), cap("diyScene")]},
+            {"device": PERMANENT, "sku": "H706A", "deviceName": "Demo permanent lights",
+             "capabilities": [cap("powerSwitch"), cap("colorRgb"), segment_cap(15), cap("diyScene")]},
+        ]
+
+    def diy_scenes(self, dev):
+        if dev["device"] == NET:
+            return {"Color sweep": 1, "Winter glow": 2}
+        return {"Meteor shower": 11, "Snow flake": 12}
+
+    def state(self, dev):
+        return {"online": True, "powerSwitch": self.power_state.get(dev["device"], 0)}
+
+    def power(self, dev, on):
+        self.power_state[dev["device"]] = int(on)
+        self.calls.append(("power", dev["device"], on))
+
+    def color(self, dev, rgb):
+        self.calls.append(("color", dev["device"], rgb))
+
+    def segments(self, dev, segments, rgb):
+        self.calls.append(("segments", dev["device"], tuple(segments), rgb))
+
+    def diy_scene(self, dev, value):
+        self.calls.append(("scene", dev["device"], value))
+
+
+class TabletopLan:
+    def __init__(self, found=(ICICLES, PERMANENT)):
+        self.found = set(found)
+        self.calls = []
+        self.modes = []
+        self.frames = []
+        self.blocks = []
+        self.failures = set()
+
+    def discover(self, wanted=()):
+        return self.found, None
+
+    def paint(self, ids, color):
+        self.calls.append((tuple(ids), color))
+        return {device: "Lost connection" if device in self.failures else None for device in ids}
+
+    def segment_mode(self, ids, on):
+        self.modes.append((tuple(sorted(ids)), on))
+        return {device: None for device in ids}
+
+    def paint_segments(self, device, colors):
+        self.frames.append((device, list(colors)))
+        return "Lost connection" if device in self.failures else None
+
+    def paint_blocks(self, device, rgb, blocks):
+        self.blocks.append((device, rgb, tuple(blocks)))
+        return "No route to host" if device in self.failures else None
+
+
+def sample_playlist():
+    return [
+        {"kind": "diy", "name": name, "value": index, "colors": colors, "enabled": True}
+        for index, (name, colors) in enumerate(
+            [("Color sweep", ["#FF0000", "#00FF00", "#0000FF"]), ("Winter glow", ["#70A8FF", "#FFF0E0"])], 1)
+    ]
+
+
+class TabletopHub(Hub):
+    def snapshot(self):
+        return {**super().snapshot(), "simulated": True}
+
+
+def tabletop_hub(path):
+    hub = TabletopHub(path, TabletopCloud())
+    hub.cfg["prevent_sleep_while_active"] = False
+    hub.lan = TabletopLan()
+    if not hub.cfg["groups"]:
+        group_id = hub.create_group({"name": "Ramada Preview", "leader": NET,
+                                    "followers": [ICICLES, PERMANENT]})
+        hub.update_group(group_id, {"follow_schedule": False, "playlist": sample_playlist()})
+    return hub
+
+
+class AnalyzeTests(unittest.TestCase):
+    def test_gif_zones_and_brief_accent(self):
+        timeline = analyze(gif_fixture())
+        self.assertEqual(timeline["duration_ms"], 1_000)
+        self.assertEqual(cue_at(timeline, 150)["colors"][1:], ["#FF0000", "#00FF00", "#0000FF"])
+        self.assertEqual(cue_at(timeline, 550)["colors"], ["#FFFFFF"] * 4)
+        self.assertIn("#FF00FF", timeline["palette"])
+        self.assertEqual(cue_at(timeline, 1_150), cue_at(timeline, 150))
+
+    def test_video_uses_frame_times(self):
+        self.check_red_then_blue("mp4", "mpeg4")
+
+    def test_browser_webm_recording(self):
+        self.check_red_then_blue("webm", "libvpx")
+
+    def test_camera_mode_uses_only_the_leds(self):
+        frame = Image.new("RGB", (160, 96), (170, 120, 85))
+        for x in range(20, 140, 16):
+            for y, glow in ((28, (235, 15, 25)), (64, None)):
+                if glow:
+                    frame.paste(glow, (x - 5, y - 5, x + 6, y + 6))
+                frame.paste((255, 250, 250), (x - 1, y - 1, x + 2, y + 2))
+        media = io.BytesIO()
+        with av.open(media, mode="w", format="mp4") as clip:
+            stream = clip.add_stream("mpeg4", rate=8, options={"qscale": "1"})
+            stream.codec_context.width, stream.codec_context.height = frame.size
+            stream.codec_context.pix_fmt = "yuv420p"
+            for _ in range(8):
+                clip.mux(stream.encode(av.VideoFrame.from_image(frame)))
+            clip.mux(stream.encode())
+        media.seek(0)
+        palette = analyze(media, camera=True)["palette"]
+        self.assertEqual({self.hue(c) for c in palette}, {"red", "white"})
+
+    @staticmethod
+    def hue(color):
+        r, g, b = (int(color[k:k + 2], 16) for k in (1, 3, 5))
+        if min(r, g, b) > 200:
+            return "white"
+        return "red" if r > 200 and g < 90 and b < 90 else color
+
+    def check_red_then_blue(self, container, codec):
+        media = io.BytesIO()
+        with av.open(media, mode="w", format=container) as clip:
+            stream = clip.add_stream(codec, rate=8)
+            stream.codec_context.width = stream.codec_context.height = 32
+            stream.codec_context.pix_fmt = "yuv420p"
+            for color in ["red"] * 4 + ["blue"] * 4:
+                clip.mux(stream.encode(av.VideoFrame.from_image(Image.new("RGB", (32, 32), color))))
+            clip.mux(stream.encode())
+        media.seek(0)
+        timeline = analyze(media)
+        red = int(cue_at(timeline, 100)["colors"][0][1:], 16)
+        blue = int(cue_at(timeline, 700)["colors"][0][1:], 16)
+        self.assertEqual(timeline["duration_ms"], 1_000)
+        self.assertGreater(red >> 16, 230)
+        self.assertGreater(blue & 255, 230)
+        self.assertLess(red & 255, 25)
+        self.assertLess(blue >> 16, 25)
+
+    def test_saved_browser_recording_is_one_piece(self):
+        # Chrome records MP4 in pieces ("moof" boxes); players then see only the first piece's length.
+        media = io.BytesIO()
+        with av.open(media, mode="w", format="mp4",
+                     options={"movflags": "frag_keyframe+empty_moov+default_base_moof"}) as clip:
+            stream = clip.add_stream("mpeg4", rate=8)
+            stream.codec_context.width = stream.codec_context.height = 32
+            stream.codec_context.pix_fmt = "yuv420p"
+            stream.codec_context.gop_size = 2
+            for color in ["red"] * 4 + ["blue"] * 4:
+                clip.mux(stream.encode(av.VideoFrame.from_image(Image.new("RGB", (32, 32), color))))
+            clip.mux(stream.encode())
+        self.assertIn(b"moof", media.getvalue())
+        media.seek(0)
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "clip.mp4"
+            save_clip(media, target)
+            self.assertNotIn(b"moof", target.read_bytes())
+            with open(target, "rb") as saved:
+                self.assertEqual(analyze(saved)["duration_ms"], 1_000)
+
+    def test_rejects_bad_media_and_invalid_cue_times(self):
+        with self.assertRaisesRegex(ValueError, "Choose an animated"):
+            analyze(io.BytesIO(b"not media"))
+        timeline = analyze(gif_fixture())
+        timeline["cues"][1]["at_ms"] = 0
+        with self.assertRaisesRegex(ValueError, "Invalid color cue time"):
+            validate_timeline(timeline)
+
+
+class CaptureFileTests(unittest.TestCase):
+    def test_named_capture_is_saved_and_served(self):
+        import threading
+        from urllib.request import Request, urlopen
+        from urllib.error import HTTPError
+        import app
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("app.CAPTURES", Path(folder) / "captures"), patch("app.analyze", lambda media, camera: {"palette": []}):
+            server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler(None))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                upload = Request(base + "/api/animation/analyze?save=Christmas%20PacMan%2FGhost&ext=webm",
+                                 b"clip-bytes", {"Content-Type": "application/octet-stream"})
+                result = __import__("json").load(urlopen(upload))
+                self.assertEqual(result["video"], "/captures/christmas-pacman-ghost.webm")
+                with urlopen(base + result["video"]) as video:
+                    self.assertEqual((video.headers["Content-Type"], video.read()), ("video/webm", b"clip-bytes"))
+                with urlopen(Request(base + result["video"], headers={"Range": "bytes=2-5"})) as part:
+                    self.assertEqual((part.status, part.headers["Content-Range"], part.read()),
+                                     (206, "bytes 2-5/10", b"ip-b"))
+                with self.assertRaises(HTTPError) as outside:
+                    urlopen(Request(base + result["video"], headers={"Range": "bytes=10-"}))
+                self.assertEqual(outside.exception.code, 416)
+                with self.assertRaises(HTTPError):
+                    urlopen(base + "/captures/..%2Fconfig.json")
+                again = __import__("json").load(urlopen(Request(
+                    base + "/api/captures/analyze?save=Christmas%20PacMan%2FGhost", method="POST")))
+                self.assertEqual(again["video"], "/captures/christmas-pacman-ghost.webm")
+                with self.assertRaises(HTTPError) as missing:
+                    urlopen(Request(base + "/api/captures/analyze?save=Candy%20Canes", method="POST"))
+                self.assertEqual(missing.exception.code, 404)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
+class PlaybackTests(unittest.TestCase):
+    def setUp(self):
+        lan_option = patch("app.LAN_ANIMATION_ENABLED", True)
+        lan_option.start()
+        self.addCleanup(lan_option.stop)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.cloud = TabletopCloud()
+        self.hub = Hub(Path(folder.name) / "config.json", self.cloud)
+        self.hub.cfg["prevent_sleep_while_active"] = False
+        self.hub.lan = TabletopLan(found=[ICICLES])
+        with patch.object(Hub, "_start_show"):
+            self.group_id = self.hub.create_group({"name": "Demo", "leader": NET,
+                                                  "followers": [ICICLES, PERMANENT]})
+        self.show = GroupShow(self.hub, self.group_id)
+        self.hub.shows[self.group_id] = self.show
+        self.hub.update_group(self.group_id, {"playlist": sample_playlist()})
+
+    def save_timeline(self, enabled):
+        playlist = sample_playlist()
+        playlist[0].update(timeline=analyze(gif_fixture()), lan_playback=enabled)
+        self.hub.update_group(self.group_id, {"playlist": playlist})
+
+    def test_import_only_changes_the_app_config(self):
+        self.show.play(0, power_on=True)
+        original_calls = self.cloud.calls[:]
+        self.save_timeline(enabled=True)
+        self.assertEqual(self.cloud.calls, original_calls)
+        self.assertEqual(self.hub.lan.calls, [])
+        self.assertTrue(self.show.commands.empty())
+        self.assertIsNone(self.show.animation)
+        self.assertIn("timeline", self.hub.cfg_path.read_text())
+
+    def test_timeline_loops_locally_and_missing_light_keeps_fixed_palette(self):
+        self.save_timeline(enabled=True)
+        with patch("app.time.monotonic", side_effect=[10, 10, 10.1, 10.55, 11.06, 11.7]):
+            self.show.handle({"action": "goto", "index": 0})
+            self.show.paint_animation()
+            self.show.paint_animation()
+            self.show.handle({"action": "pause"})
+            self.show.paint_animation()
+            self.show.paint_animation()
+            self.show.stop(turn_off_leader=True)
+            self.show.paint_animation()
+        self.assertEqual(self.hub.lan.calls, [((ICICLES,), c) for c in ("#FF0000", "#FFFFFF", "#FF0000")])
+        self.assertIn(("segments", PERMANENT, (0, 3, 6, 9, 12), 0xFF0000), self.cloud.calls)
+        self.assertFalse(any(c[0] in ("color", "segments") and c[1] == ICICLES for c in self.cloud.calls))
+        self.assertEqual([c for c in self.cloud.calls if c[0] == "scene"], [("scene", NET, 1)])
+
+    def test_lan_failure_is_reported_without_repeating_the_send(self):
+        self.save_timeline(enabled=True)
+        self.hub.lan.failures.add(ICICLES)
+        with patch("app.time.monotonic", side_effect=[10, 10, 11]):
+            self.show.play(0, power_on=True)
+            self.show.paint_animation()
+            self.show.paint_animation()
+        snapshot = self.show.snapshot()
+        self.assertEqual(len(self.hub.lan.calls), 1)
+        self.assertEqual(snapshot["animation"]["failed"], [ICICLES])
+        self.assertIn("Lost connection", snapshot["events"][0]["text"])
+
+    def test_follower_scene_starts_with_leader_and_replaces_fixed_colors(self):
+        playlist = sample_playlist()
+        playlist[0]["follower_scenes"] = {ICICLES: {"kind": "diy", "value": 11}}
+        self.hub.update_group(self.group_id, {"playlist": playlist})
+        self.assertEqual(self.hub.group_cfg(self.group_id)["playlist"][0]["follower_scenes"],
+                         {ICICLES: {"kind": "diy", "name": "Meteor shower", "value": 11}})
+        self.show.play(0, power_on=False)
+        scenes = [c for c in self.cloud.calls if c[0] == "scene"]
+        self.assertEqual(scenes, [("scene", NET, 1), ("scene", ICICLES, 11)])
+        self.assertFalse(any(c[0] in ("color", "segments") and c[1] == ICICLES for c in self.cloud.calls))
+        self.assertTrue(any(c[0] == "segments" and c[1] == PERMANENT for c in self.cloud.calls))
+
+    def test_follower_scene_is_checked_and_dropped_with_the_light(self):
+        playlist = sample_playlist()
+        playlist[0]["follower_scenes"] = {ICICLES: {"kind": "diy", "value": 99}}
+        with self.assertRaisesRegex(ValueError, "doesn't have the scene"):
+            self.hub.update_group(self.group_id, {"playlist": playlist})
+        playlist[0]["follower_scenes"] = {ICICLES: {"kind": "diy", "value": 11}}
+        self.hub.update_group(self.group_id, {"playlist": playlist})
+        self.hub.update_group(self.group_id, {"followers": [PERMANENT]})
+        self.assertNotIn("follower_scenes", self.hub.group_cfg(self.group_id)["playlist"][0])
+
+    def test_group_follower_default_applies_unless_item_overrides_it(self):
+        playlist = sample_playlist()
+        playlist[1]["follower_fixed"] = [ICICLES]
+        self.hub.update_group(self.group_id, {"playlist": playlist,
+                                              "follower_scenes": {ICICLES: {"kind": "diy", "value": 11}}})
+        self.show.play(0, power_on=False)
+        self.assertIn(("scene", ICICLES, 11), self.cloud.calls)
+        self.cloud.calls.clear()
+        self.show.play(1, power_on=False)
+        self.assertNotIn("scene", [c[0] for c in self.cloud.calls if c[1] == ICICLES])
+        self.assertTrue(any(c[0] in ("color", "segments") and c[1] == ICICLES for c in self.cloud.calls))
+        with self.assertRaisesRegex(ValueError, "one choice"):
+            playlist[0].update(follower_fixed=[PERMANENT], follower_effects={PERMANENT: "fade"})
+            self.hub.update_group(self.group_id, {"playlist": playlist})
+        self.hub.update_group(self.group_id, {"followers": [PERMANENT]})
+        group = self.hub.group_cfg(self.group_id)
+        self.assertNotIn("follower_scenes", group)
+        self.assertNotIn("follower_fixed", group["playlist"][1])
+
+    def test_lan_option_hidden_ignores_saved_timeline(self):
+        self.save_timeline(enabled=True)
+        with patch("app.LAN_ANIMATION_ENABLED", False):
+            self.show.play(0, power_on=False)
+            self.assertFalse(self.hub.snapshot()["animation_prototype"])
+        self.assertIsNone(self.show.animation)
+        self.assertTrue(any(c[0] == "segments" and c[1] == ICICLES for c in self.cloud.calls))
+
+    def save_effect(self, effect="sweep-down"):
+        playlist = sample_playlist()
+        playlist[0]["follower_effects"] = {PERMANENT: effect}
+        self.hub.update_group(self.group_id, {"playlist": playlist})
+
+    def test_effect_draws_segments_and_turns_mode_off_when_scene_changes(self):
+        self.hub.lan.found = {ICICLES, PERMANENT}
+        self.save_effect()
+        with patch("app.time.monotonic", side_effect=[10, 10, 10.05, 10.12, 10.15, 20]):
+            self.show.play(0, power_on=False)
+            self.show.paint_effects()
+            self.show.paint_effects()
+            self.show.paint_effects()
+            self.show.play(1, power_on=False)
+        self.assertEqual(self.hub.lan.modes, [((PERMANENT,), True), ((PERMANENT,), False)])
+        self.assertEqual(len(self.hub.lan.frames), 2)
+        self.assertTrue(all(device == PERMANENT and len(frame) == 15 for device, frame in self.hub.lan.frames))
+        self.assertFalse(any(c[0] in ("color", "segments") and c[1] == PERMANENT
+                             for c in self.cloud.calls[:self.cloud.calls.index(("scene", NET, 2))]))
+        self.assertIsNone(self.show.snapshot()["effects"])
+
+    def test_effect_light_missing_from_lan_uses_fixed_colors(self):
+        self.hub.lan.found = set()
+        self.save_effect()
+        self.show.play(0, power_on=False)
+        self.assertIsNone(self.show.effects)
+        self.assertEqual(self.hub.lan.modes, [])
+        self.assertTrue(any(c[0] == "segments" and c[1] == PERMANENT for c in self.cloud.calls))
+        self.assertIn("Fixed palette for Demo permanent lights", self.show.snapshot()["events"][1]["text"])
+
+    def play_blocks(self, times):
+        playlist = sample_playlist()
+        playlist[0]["follower_effects"] = {ICICLES: "blocks-right"}
+        self.hub.update_group(self.group_id, {"playlist": playlist})
+        clock = [10.0]
+        with patch("app.time.monotonic", lambda: clock[0]):
+            self.show.play(0, power_on=False)
+            for t in times:
+                clock[0] = t
+                self.show.paint_effects()
+
+    def test_block_effect_sends_changed_blocks_one_command_per_gap(self):
+        red, green, blue = (255, 0, 0), (0, 255, 0), (0, 0, 255)
+        self.play_blocks([10.1, 10.25, 10.45, 12.1, 12.45])
+        self.assertEqual(self.hub.lan.blocks, [
+            (ICICLES, red, (0, 1)), (ICICLES, green, tuple(range(2, 10))),
+            (ICICLES, green, (0,)), (ICICLES, red, (2,))])
+        self.assertEqual(self.hub.lan.modes, [])
+        self.assertNotIn(blue, [rgb for _, rgb, _ in self.hub.lan.blocks])
+        self.assertEqual(self.show.snapshot()["effects"]["targets"], {ICICLES: "blocks-right"})
+
+    def test_block_effect_resends_blocks_that_failed(self):
+        self.hub.lan.failures = {ICICLES}
+        self.play_blocks([10.1, 10.45])
+        self.hub.lan.failures = set()
+        with patch("app.time.monotonic", lambda: 12.1):
+            self.show.paint_effects()
+        # Step 1 puts the band on blocks 1 and 2; nothing showed yet, so every other block is sent too.
+        self.assertEqual(self.hub.lan.blocks[-1], (ICICLES, (0, 255, 0), (0, 3, 4, 5, 6, 7, 8, 9)))
+
+    def test_offline_follower_is_skipped(self):
+        from govee import GoveeError
+
+        def offline(dev, *args):
+            if dev["device"] == ICICLES:
+                raise GoveeError("Govee code 400: Device is offline.")
+            self.cloud.calls.append(("segments", dev["device"], *args))
+
+        with patch.object(self.cloud, "segments", offline):
+            self.show.play(0, power_on=False)
+        self.assertEqual(self.show.status, "playing")
+        self.assertIn(("scene", NET, 1), self.cloud.calls)
+        self.assertTrue(any(c[0] == "segments" and c[1] == PERMANENT for c in self.cloud.calls))
+        self.assertTrue(any(e["text"].startswith("Skipped Demo icicles") for e in self.show.snapshot()["events"]))
+
+    def test_item_length_overrides_group_length(self):
+        playlist = sample_playlist()
+        playlist[0]["length_seconds"] = 600
+        self.hub.update_group(self.group_id, {"playlist": playlist, "step_seconds": 120})
+        self.show.play(0, power_on=False)
+        self.assertAlmostEqual(self.show.next_change - self.show.step_started, 600)
+        self.assertEqual(self.show.snapshot()["length"], 600)
+        playlist[0]["length_seconds"] = 2700
+        self.hub.update_group(self.group_id, {"playlist": playlist})
+        self.assertAlmostEqual(self.show.next_change - self.show.step_started, 2700)
+        self.show.play(1, power_on=False)
+        self.assertAlmostEqual(self.show.next_change - self.show.step_started, 120)
+
+    def test_scene_length_is_validated(self):
+        playlist = sample_playlist()
+        for bad in (10, 7200, 90.5, "600", True):
+            playlist[0]["length_seconds"] = bad
+            with self.assertRaisesRegex(ValueError, "Scene length"):
+                self.hub.update_group(self.group_id, {"playlist": playlist})
+        with self.assertRaisesRegex(ValueError, "Scene length"):
+            self.hub.update_group(self.group_id, {"step_seconds": 5})
+
+    def test_item_accepts_any_number_of_colors(self):
+        playlist = sample_playlist()
+        playlist[0]["colors"] = [f"#{k:02X}0000" for k in range(1, 13)]
+        self.hub.update_group(self.group_id, {"playlist": playlist})
+        self.assertEqual(len(self.hub.cfg["groups"][0]["playlist"][0]["colors"]), 12)
+        playlist[0]["colors"] = []
+        with self.assertRaisesRegex(ValueError, "at least 1 color"):
+            self.hub.update_group(self.group_id, {"playlist": playlist})
+
+    def test_effect_choice_is_validated(self):
+        playlist = sample_playlist()
+        for device, effect in ((PERMANENT, "sparkle"), (ICICLES, "fade"), (PERMANENT, "blocks-right")):
+            playlist[0]["follower_effects"] = {device: effect}
+            with self.assertRaisesRegex(ValueError, "can't play that LAN effect"):
+                self.hub.update_group(self.group_id, {"playlist": playlist})
+        playlist[0]["follower_effects"] = {PERMANENT: "fade"}
+        playlist[0]["follower_scenes"] = {PERMANENT: {"kind": "diy", "value": 11}}
+        with self.assertRaisesRegex(ValueError, "one choice"):
+            self.hub.update_group(self.group_id, {"playlist": playlist})
+
+
+class EffectFrameTests(unittest.TestCase):
+    COLORS = ["#FF0000", "#00FF00"]
+
+    def test_sweeps_move_in_opposite_directions(self):
+        down = effect_frame("sweep-down", self.COLORS, 10, 0.5)
+        up = effect_frame("sweep-up", self.COLORS, 10, 0.5)
+        self.assertEqual(up, down[::-1])
+        lit = [i for i, rgb in enumerate(down) if rgb != (0, 0, 0)]
+        self.assertEqual(lit, [1, 2, 3])
+        self.assertTrue(all(down[i] == (255, 0, 0) for i in lit))
+        self.assertEqual(effect_frame("sweep-down", self.COLORS, 10, 2.5)[1], (0, 255, 0))
+
+    def test_fade_and_mix(self):
+        self.assertEqual(effect_frame("fade", self.COLORS, 4, 0), [(0, 0, 0)] * 4)
+        self.assertEqual(effect_frame("fade", self.COLORS, 2, 1.0), [(255, 0, 0), (0, 255, 0)])
+        self.assertEqual(effect_frame("mix", self.COLORS, 3, 0), [(255, 0, 0), (0, 255, 0), (255, 0, 0)])
+        self.assertEqual(effect_frame("mix", self.COLORS, 3, 2.1)[0], (0, 255, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

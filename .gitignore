@@ -1,0 +1,7 @@
+__pycache__/
+*.tmp
+.env
+.DS_Store
+.venv/
+captures/
+/config.json
