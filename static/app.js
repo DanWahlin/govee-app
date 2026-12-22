@@ -401,6 +401,7 @@ function renderPlaylist(g) {
 function buildEditor(row, g, i) {
   const draft = editing;
   const editor = row.querySelector(".editor");
+  editor.querySelector(".editor-title").textContent = g.playlist[i].name;
   editor.hidden = false;
   const colorsEl = editor.querySelector(".editor-colors");
   const addBtn = editor.querySelector(".act-add-color");

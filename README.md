@@ -61,7 +61,8 @@ a shell environment variable. Keep the key out of Git.
 2. Select **New group**. Name the group, pick a lead light and any follower lights,
    then select **Create group**.
 3. In **Playlist**, select a scene and select **Add**. To change the follower colors,
-   select **Edit** on that item and then select **Save**.
+   select **Edit** on that item. The color controls appear below the scene name.
+   When you finish, select **Save**.
 4. Select **Start show** to play the playlist on your lights. Select **Stop & lights off**
    to stop playback and turn off the group. Press **Ctrl+C** in Terminal to close the app.
 

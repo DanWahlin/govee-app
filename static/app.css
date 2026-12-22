@@ -251,6 +251,13 @@ button, input, select { font: inherit; color: inherit; }
 .row-title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-actions { display: flex; align-items: center; gap: 4px; }
 .editor { margin: 12px 0 4px 36px; padding: 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+.editor-title { margin: 0 0 8px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .row-text { flex-direction: column; align-items: stretch; gap: 4px; }
+  .row-title { white-space: normal; overflow-wrap: anywhere; }
+  .row-text .swatches { flex-wrap: wrap; }
+  .editor { margin-left: 0; }
+}
 .editor-colors { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .color-chip {
   display: flex; align-items: center; gap: 6px; padding: 4px 6px 4px 4px;
@@ -416,7 +423,6 @@ button, input, select { font: inherit; color: inherit; }
 .motion-toggle { display: flex; gap: 6px; align-items: center; cursor: pointer; }
 .motion-toggle input { accent-color: var(--accent); }
 .motion-hint { margin: -4px 0 0; }
-@media (max-width: 480px) { .editor { margin-left: 0; } }
 
 .tag.tag-length { text-transform: none; }
 .dialog-body { padding: 20px 22px 22px; }
