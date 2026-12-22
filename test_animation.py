@@ -1,6 +1,9 @@
 import io
+import json
+from copy import deepcopy
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -8,7 +11,12 @@ import av
 from PIL import Image
 
 from animation import analyze, cue_at, save_clip, validate_timeline
-from app import GroupShow, Hub
+from groups import Hub
+from playback import GroupShow
+from playlist import RevisionConflict
+from govee import GoveeError, request_wait
+from follower_lan import FollowerLan
+from captures import item_capture
 from effects import effect_frame
 
 NET = "00:00:00:00:00:00:00:01"
@@ -83,8 +91,11 @@ class TabletopLan:
         self.blocks = []
         self.failures = set()
 
-    def discover(self, wanted=()):
+    def discover(self, wanted=(), cancel=None):
         return self.found, None
+
+    def close(self):
+        pass
 
     def paint(self, ids, color):
         self.calls.append((tuple(ids), color))
@@ -112,14 +123,14 @@ def sample_playlist():
 
 
 class TabletopHub(Hub):
-    def snapshot(self):
-        return {**super().snapshot(), "simulated": True}
+    def snapshot(self, version=None):
+        return {**super().snapshot(version), "simulated": True}
 
 
 def tabletop_hub(path):
-    hub = TabletopHub(path, TabletopCloud())
+    with patch("groups.FollowerLan", TabletopLan):
+        hub = TabletopHub(path, TabletopCloud())
     hub.cfg["prevent_sleep_while_active"] = False
-    hub.lan = TabletopLan()
     if not hub.cfg["groups"]:
         group_id = hub.create_group({"name": "Ramada Preview", "leader": NET,
                                     "followers": [ICICLES, PERMANENT]})
@@ -151,7 +162,8 @@ class AnalyzeTests(unittest.TestCase):
                 frame.paste((255, 250, 250), (x - 1, y - 1, x + 2, y + 2))
         media = io.BytesIO()
         with av.open(media, mode="w", format="mp4") as clip:
-            stream = clip.add_stream("mpeg4", rate=8, options={"qscale": "1"})
+            stream = clip.add_stream("mpeg4", rate=8)
+            stream.codec_context.qmin = stream.codec_context.qmax = 1
             stream.codec_context.width, stream.codec_context.height = frame.size
             stream.codec_context.pix_fmt = "yuv420p"
             for _ in range(8):
@@ -218,24 +230,38 @@ class AnalyzeTests(unittest.TestCase):
 
 
 class CaptureFileTests(unittest.TestCase):
+    def test_old_captures_remain_readable_and_new_duplicates_do_not_share_a_file(self):
+        with tempfile.TemporaryDirectory() as folder, patch("captures.CAPTURES", Path(folder)):
+            legacy = Path(folder) / "winter-glow.mp4"
+            legacy.touch()
+            first = dict(id="aa11", name="Winter glow", legacy_capture=True)
+            second = dict(id="bb22", name="Winter glow")
+            self.assertEqual(item_capture(first), legacy)
+            self.assertIsNone(item_capture(second))
+            new = Path(folder) / "bb22.webm"
+            new.touch()
+            self.assertEqual(item_capture(second), new)
+            self.assertEqual(item_capture(first), legacy)
+
     def test_named_capture_is_saved_and_served(self):
-        import threading
         from urllib.request import Request, urlopen
         from urllib.error import HTTPError
         import app
         with tempfile.TemporaryDirectory() as folder, \
-                patch("app.CAPTURES", Path(folder) / "captures"), patch("app.analyze", lambda media, camera: {"palette": []}):
+                patch("captures.CAPTURES", Path(folder) / "captures"), patch("server.analyze", lambda media, camera: {"palette": []}), \
+                patch("server.save_clip", lambda media, target: target.write_bytes(media.read())):
             server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.make_handler(None))
             threading.Thread(target=server.serve_forever, daemon=True).start()
             base = f"http://127.0.0.1:{server.server_port}"
             try:
                 upload = Request(base + "/api/animation/analyze?save=Christmas%20PacMan%2FGhost&ext=webm",
                                  b"clip-bytes", {"Content-Type": "application/octet-stream"})
-                result = __import__("json").load(urlopen(upload))
+                result = json.load(urlopen(upload))
                 self.assertEqual(result["video"], "/captures/christmas-pacman-ghost.webm")
                 with urlopen(base + result["video"]) as video:
                     self.assertEqual((video.headers["Content-Type"], video.read()), ("video/webm", b"clip-bytes"))
-                with urlopen(Request(base + result["video"], headers={"Range": "bytes=2-5"})) as part:
+                with patch.object(Path, "read_bytes", side_effect=AssertionError("Read entire capture")), \
+                        urlopen(Request(base + result["video"], headers={"Range": "bytes=2-5"})) as part:
                     self.assertEqual((part.status, part.headers["Content-Range"], part.read()),
                                      (206, "bytes 2-5/10", b"ip-b"))
                 with self.assertRaises(HTTPError) as outside:
@@ -243,7 +269,7 @@ class CaptureFileTests(unittest.TestCase):
                 self.assertEqual(outside.exception.code, 416)
                 with self.assertRaises(HTTPError):
                     urlopen(base + "/captures/..%2Fconfig.json")
-                again = __import__("json").load(urlopen(Request(
+                again = json.load(urlopen(Request(
                     base + "/api/captures/analyze?save=Christmas%20PacMan%2FGhost", method="POST")))
                 self.assertEqual(again["video"], "/captures/christmas-pacman-ghost.webm")
                 with self.assertRaises(HTTPError) as missing:
@@ -256,21 +282,170 @@ class CaptureFileTests(unittest.TestCase):
 
 class PlaybackTests(unittest.TestCase):
     def setUp(self):
-        lan_option = patch("app.LAN_ANIMATION_ENABLED", True)
+        lan_option = patch("config.LAN_ANIMATION_ENABLED", True)
         lan_option.start()
         self.addCleanup(lan_option.stop)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.cloud = TabletopCloud()
-        self.hub = Hub(Path(folder.name) / "config.json", self.cloud)
+        with patch("groups.FollowerLan", return_value=TabletopLan(found=[ICICLES])):
+            self.hub = Hub(Path(folder.name) / "config.json", self.cloud)
         self.hub.cfg["prevent_sleep_while_active"] = False
-        self.hub.lan = TabletopLan(found=[ICICLES])
         with patch.object(Hub, "_start_show"):
             self.group_id = self.hub.create_group({"name": "Demo", "leader": NET,
                                                   "followers": [ICICLES, PERMANENT]})
         self.show = GroupShow(self.hub, self.group_id)
         self.hub.shows[self.group_id] = self.show
         self.hub.update_group(self.group_id, {"playlist": sample_playlist()})
+
+    def test_duplicate_scenes_keep_their_settings_and_current_position(self):
+        playlist = deepcopy(self.show.cfg["playlist"])
+        playlist.append({**sample_playlist()[0], "colors": ["#123456"], "length_seconds": 120})
+        self.hub.update_group(self.group_id, {"playlist": playlist})
+        self.show.play(2, True)
+        saved = self.show.cfg["playlist"]
+        self.assertNotEqual(saved[0]["id"], saved[2]["id"])
+        self.hub.update_group(self.group_id, {"playlist": [saved[0], saved[2], saved[1]]})
+        self.assertEqual(self.show.index, 1)
+        self.assertEqual(self.show.snapshot()["current"]["colors"], ["#123456"])
+        self.assertTrue(self.show.commands.empty())
+
+    def test_upgrade_preserves_duplicate_rows_and_restores_ids_on_restart(self):
+        path = self.hub.cfg_path
+        old = deepcopy(self.hub.cfg)
+        group = old["groups"][0]
+        del group["revision"]
+        group["playlist"] = sample_playlist()
+        group["playlist"][0]["timeline"] = analyze(gif_fixture())
+        group["playlist"].append(dict(group["playlist"][0], colors=["#123456"], length_seconds=90))
+        path.write_text(json.dumps(old))
+        with patch("groups.FollowerLan", TabletopLan), patch.object(Hub, "_start_show"):
+            first = Hub(path, self.cloud).group_cfg(self.group_id)
+            second = Hub(path, self.cloud).group_cfg(self.group_id)
+        self.assertEqual(json.loads(path.with_suffix(".json.bak").read_text()), old)
+        self.assertEqual(first, second)
+        self.assertEqual(len({item["id"] for item in second["playlist"]}), 3)
+        for item, original in zip(second["playlist"], group["playlist"]):
+            self.assertEqual({k: item[k] for k in original}, original)
+
+    def test_slow_validation_does_not_block_reads_or_overwrite_a_concurrent_edit(self):
+        entered, resume = threading.Event(), threading.Event()
+        errors = []
+        lookup = self.hub.find_scene
+
+        def slow(*args):
+            entered.set()
+            if not resume.wait(2):
+                raise AssertionError("State reads blocked by scene validation")
+            return lookup(*args)
+
+        def save():
+            try:
+                self.hub.update_group(self.group_id, {"playlist": sample_playlist()})
+            except Exception as error:
+                errors.append(error)
+
+        with patch.object(self.hub, "find_scene", slow):
+            worker = threading.Thread(target=save)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                revision = self.hub.snapshot()["groups"][0]["revision"]
+                self.hub.update_group(self.group_id, {"revision": revision, "step_seconds": 180})
+            finally:
+                resume.set()
+                worker.join(3)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], RevisionConflict)
+        self.assertEqual(self.show.cfg["step_seconds"], 180)
+
+    def test_stop_interrupts_a_cloud_wait(self):
+        entered, stopped = threading.Event(), threading.Event()
+        power = self.cloud.power
+
+        def delayed_scene(*args):
+            entered.set()
+            request_wait.get()(60)
+
+        def observe_power(dev, on):
+            power(dev, on)
+            if dev["device"] == PERMANENT and not on:
+                stopped.set()
+
+        with patch.object(self.cloud, "diy_scene", delayed_scene), patch.object(self.cloud, "power", observe_power):
+            self.show.start()
+            try:
+                self.show.submit({"action": "start"})
+                self.assertTrue(entered.wait(2))
+                self.show.submit({"action": "stop"})
+                self.assertTrue(stopped.wait(2))
+                self.assertEqual(self.show.status, "idle")
+                self.assertIsNone(self.show.waiting_until)
+            finally:
+                self.show.close()
+
+    def test_deleting_group_exits_segment_mode(self):
+        self.hub.lan.found.add(PERMANENT)
+        self.save_effect()
+        self.show.play(0, True)
+        self.hub.delete_group(self.group_id)
+        self.assertEqual(self.hub.lan.modes, [((PERMANENT,), True), ((PERMANENT,), False)])
+        self.assertIsNone(self.show.effects)
+
+    def test_invalid_conflicting_and_failed_updates_are_atomic(self):
+        original = deepcopy(self.show.cfg)
+        with self.assertRaises(ValueError):
+            self.hub.update_group(self.group_id, {"name": "Invalid", "leader": "missing"})
+        with patch.object(self.hub, "save", side_effect=OSError("Full disk")), self.assertRaises(OSError):
+            self.hub.update_group(self.group_id, {"name": "Not saved", "follower_effects": {ICICLES: "blocks-mix"}})
+        self.assertEqual(self.show.cfg, original)
+        self.assertTrue(self.show.commands.empty())
+        self.hub.update_group(self.group_id, {"revision": original["revision"], "step_seconds": 120})
+        with self.assertRaises(RevisionConflict):
+            self.hub.update_group(self.group_id, {"revision": original["revision"], "step_seconds": 300})
+        self.assertEqual(json.loads(self.hub.cfg_path.read_text())["groups"][0], self.show.cfg)
+        self.assertEqual(self.show.cfg["step_seconds"], 120)
+        self.assertEqual(self.show.cfg["name"], original["name"])
+
+    def test_stop_attempts_all_lights_when_one_is_offline(self):
+        self.show.play(0, True)
+        power = self.cloud.power
+
+        def offline(dev, on):
+            if dev["device"] == ICICLES:
+                raise GoveeError("Offline")
+            power(dev, on)
+
+        with patch.object(self.cloud, "power", offline):
+            self.show.handle({"action": "stop"})
+        self.assertEqual(self.show.status, "idle")
+        self.assertIsNone(self.show.next_change)
+        self.assertEqual(self.cloud.power_state[PERMANENT], 0)
+        self.assertIn("Demo icicles", self.show.error)
+
+    def test_removing_follower_releases_segment_mode_and_stops_frames(self):
+        self.hub.lan.found.add(PERMANENT)
+        self.save_effect("mix")
+        self.show.play(0, True)
+        self.hub.update_group(self.group_id, {"followers": [ICICLES]})
+        self.show.paint_effects()
+        self.assertEqual(self.hub.lan.modes[-1], ((PERMANENT,), False))
+        self.assertEqual(self.hub.lan.frames, [])
+
+    def test_empty_rotation_ends_playback(self):
+        self.show.play(0, True)
+        self.hub.update_group(self.group_id, {"playlist": [dict(p, enabled=False) for p in self.show.cfg["playlist"]]})
+        self.assertEqual(self.show.status, "idle")
+        self.assertIsNone(self.show.next_change)
+
+    def test_removing_current_scene_continues_with_next_enabled_item(self):
+        self.show.play(0, True)
+        first, second = self.show.cfg["playlist"]
+        self.hub.update_group(self.group_id, {"playlist_edit": {"op": "remove", "id": first["id"]}})
+        self.show.handle(self.show.commands.get_nowait())
+        self.assertEqual(self.show.snapshot()["current"]["id"], second["id"])
+        self.assertEqual(self.show.status, "playing")
+        self.assertIsNotNone(self.show.next_change)
 
     def save_timeline(self, enabled):
         playlist = sample_playlist()
@@ -289,7 +464,7 @@ class PlaybackTests(unittest.TestCase):
 
     def test_timeline_loops_locally_and_missing_light_keeps_fixed_palette(self):
         self.save_timeline(enabled=True)
-        with patch("app.time.monotonic", side_effect=[10, 10, 10.1, 10.55, 11.06, 11.7]):
+        with patch("playback.time.monotonic", side_effect=[10, 10, 10.1, 10.55, 11.06, 11.7]):
             self.show.handle({"action": "goto", "index": 0})
             self.show.paint_animation()
             self.show.paint_animation()
@@ -306,7 +481,7 @@ class PlaybackTests(unittest.TestCase):
     def test_lan_failure_is_reported_without_repeating_the_send(self):
         self.save_timeline(enabled=True)
         self.hub.lan.failures.add(ICICLES)
-        with patch("app.time.monotonic", side_effect=[10, 10, 11]):
+        with patch("playback.time.monotonic", side_effect=[10, 10, 11]):
             self.show.play(0, power_on=True)
             self.show.paint_animation()
             self.show.paint_animation()
@@ -358,7 +533,7 @@ class PlaybackTests(unittest.TestCase):
 
     def test_lan_option_hidden_ignores_saved_timeline(self):
         self.save_timeline(enabled=True)
-        with patch("app.LAN_ANIMATION_ENABLED", False):
+        with patch("config.LAN_ANIMATION_ENABLED", False):
             self.show.play(0, power_on=False)
             self.assertFalse(self.hub.snapshot()["animation_prototype"])
         self.assertIsNone(self.show.animation)
@@ -372,7 +547,7 @@ class PlaybackTests(unittest.TestCase):
     def test_effect_draws_segments_and_turns_mode_off_when_scene_changes(self):
         self.hub.lan.found = {ICICLES, PERMANENT}
         self.save_effect()
-        with patch("app.time.monotonic", side_effect=[10, 10, 10.05, 10.12, 10.15, 20]):
+        with patch("playback.time.monotonic", side_effect=[10, 10, 10.05, 10.12, 10.15, 20]):
             self.show.play(0, power_on=False)
             self.show.paint_effects()
             self.show.paint_effects()
@@ -399,7 +574,7 @@ class PlaybackTests(unittest.TestCase):
         playlist[0]["follower_effects"] = {ICICLES: "blocks-right"}
         self.hub.update_group(self.group_id, {"playlist": playlist})
         clock = [10.0]
-        with patch("app.time.monotonic", lambda: clock[0]):
+        with patch("playback.time.monotonic", lambda: clock[0]):
             self.show.play(0, power_on=False)
             for t in times:
                 clock[0] = t
@@ -419,14 +594,12 @@ class PlaybackTests(unittest.TestCase):
         self.hub.lan.failures = {ICICLES}
         self.play_blocks([10.1, 10.45])
         self.hub.lan.failures = set()
-        with patch("app.time.monotonic", lambda: 12.1):
+        with patch("playback.time.monotonic", lambda: 12.1):
             self.show.paint_effects()
         # Step 1 puts the band on blocks 1 and 2; nothing showed yet, so every other block is sent too.
         self.assertEqual(self.hub.lan.blocks[-1], (ICICLES, (0, 255, 0), (0, 3, 4, 5, 6, 7, 8, 9)))
 
     def test_offline_follower_is_skipped(self):
-        from govee import GoveeError
-
         def offline(dev, *args):
             if dev["device"] == ICICLES:
                 raise GoveeError("Govee code 400: Device is offline.")
@@ -480,6 +653,16 @@ class PlaybackTests(unittest.TestCase):
         playlist[0]["follower_scenes"] = {PERMANENT: {"kind": "diy", "value": 11}}
         with self.assertRaisesRegex(ValueError, "one choice"):
             self.hub.update_group(self.group_id, {"playlist": playlist})
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_device_that_stops_responding_is_not_returned_from_cache(self):
+        with patch("follower_lan.socket.socket"):
+            lan = FollowerLan()
+        with patch.object(lan, "_scan", side_effect=[{ICICLES: "mock-address"}, {}]):
+            self.assertEqual(lan.discover([ICICLES]), ({ICICLES}, None))
+            self.assertEqual(lan.discover([ICICLES]), (set(), None))
+        self.assertNotIn(ICICLES, lan.addresses)
 
 
 class EffectFrameTests(unittest.TestCase):

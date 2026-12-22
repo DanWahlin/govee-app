@@ -10,7 +10,10 @@
     try { document.documentElement.dataset.theme = localStorage.getItem("theme") === "light" ? "light" : "dark"; }
     catch { document.documentElement.dataset.theme = "dark"; }
   </script>
-  <link rel="stylesheet" href="/app.css?v=29">
+  <link rel="stylesheet" href="/css/themes.css">
+  <link rel="stylesheet" href="/css/controls.css">
+  <link rel="stylesheet" href="/css/editor.css">
+  <link rel="stylesheet" href="/app.css?v=30">
 </head>
 <body>
   <header class="topbar">
@@ -37,6 +40,9 @@
     <strong>Disconnected from Light Shows.</strong> Status may be out of date. Check that the app is running. Reconnecting…
   </div>
   <div id="feedback" role="status" hidden></div>
+  <div id="upgrade-notice" class="notice" role="status" hidden>
+    Restart the Light Shows server and reload this page to enable editing. Playback controls are still available.
+  </div>
   <fieldset id="dashboard" aria-label="Light show controls" disabled>
   <nav class="tabs-bar" aria-label="Groups" hidden>
     <div id="tabs" class="tabs"></div>
@@ -332,6 +338,6 @@
     </fieldset>
   </template>
 
-  <script src="/app.js?v=36"></script>
+  <script type="module" src="/app.js?v=37"></script>
 </body>
 </html>

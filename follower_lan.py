@@ -51,7 +51,7 @@ class FollowerLan:
         self.sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
 
-    def _scan(self, wanted):
+    def _scan(self, wanted, cancel=None):
         found = {}
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as replies:
             replies.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -62,6 +62,8 @@ class FollowerLan:
             deadline = time.monotonic() + SCAN_SECONDS
             next_scan = 0
             while time.monotonic() < deadline and not (wanted and wanted <= found.keys()):
+                if cancel and cancel.is_set():
+                    break
                 if time.monotonic() >= next_scan:
                     self.sender.sendto(_message("scan", {"account_topic": "reserve"}), SCAN_ADDRESS)
                     next_scan = time.monotonic() + SCAN_REPEAT_SECONDS
@@ -72,13 +74,23 @@ class FollowerLan:
                     pass
         return found
 
-    def discover(self, wanted=()):
+    def discover(self, wanted=(), cancel=None):
         """Return the IDs of lights that answer a LAN scan, and an error message or None."""
         wanted = {w.upper() for w in wanted}
         try:
-            with self.lock:
-                self.addresses.update(self._scan(wanted))
-                return set(self.addresses) if not wanted else wanted & set(self.addresses), None
+            while not self.lock.acquire(timeout=0.2):
+                if cancel and cancel.is_set():
+                    return set(), "LAN discovery canceled"
+            try:
+                found = self._scan(wanted, cancel)
+                if cancel and cancel.is_set():
+                    return set(), "LAN discovery canceled"
+                for device_id in wanted - found.keys():
+                    self.addresses.pop(device_id, None)
+                self.addresses.update(found)
+                return (wanted & found.keys() if wanted else set(found)), None
+            finally:
+                self.lock.release()
         except OSError as err:
             return set(), f"LAN discovery failed: {err}"
 

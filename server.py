@@ -1,0 +1,242 @@
+"""Local HTTP interface for Light Shows."""
+import json
+import logging
+import os
+import shutil
+import tempfile
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qs, urlparse
+
+import captures
+from animation import AnalysisUnavailable, MAX_MEDIA_BYTES, analyze, save_clip
+from captures import CAPTURE_TYPES, byte_range, capture_path, item_capture, saved_capture
+from config import ROOT
+from govee import GoveeError
+from playlist import RevisionConflict
+
+log = logging.getLogger("shows")
+STATIC = ROOT / "static"
+
+COMMANDS = {"start", "stop", "next", "prev", "goto", "pause", "resume"}
+
+
+def make_handler(hub):
+    analysis_slot = threading.BoundedSemaphore()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def send_json(self, data, status=HTTPStatus.OK):
+            body = json.dumps(data, separators=(",", ":")).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def read_json(self):
+            if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+                raise ValueError("Use application/json")
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= length <= 8 * 1024 * 1024:
+                raise ValueError("Request is too large")
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("Expected a JSON object")
+            return body
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            try:
+                if url.path == "/api/state":
+                    return self.send_json(hub.snapshot(self.headers.get("X-Show-Version")))
+                if url.path == "/api/captures":
+                    saved = [item["id"] for group in hub.cfg["groups"] for item in group["playlist"]
+                             if item_capture(item)]
+                    return self.send_json({"saved": saved})
+                if url.path == "/api/scenes":
+                    device_id = parse_qs(url.query).get("device", [""])[0]
+                    if device_id not in hub.devices:
+                        return self.send_json({"error": "Unknown device"}, HTTPStatus.NOT_FOUND)
+                    return self.send_json({"scenes": hub.scenes(device_id)})
+            except GoveeError as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.BAD_GATEWAY)
+            if url.path.startswith("/captures/"):
+                return self.send_capture(url.path.removeprefix("/captures/"))
+            name = "index.html" if url.path in ("/", "/index.html") else url.path.lstrip("/")
+            file = (STATIC / name).resolve()
+            if STATIC not in file.parents or not file.is_file():
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            types = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml"}
+            body = file.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", types.get(file.suffix, "application/octet-stream") + "; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def send_capture(self, name):
+            file = (captures.CAPTURES / name).resolve()
+            if file.parent != captures.CAPTURES.resolve() or file.suffix not in CAPTURE_TYPES or not file.is_file():
+                return self.send_error(HTTPStatus.NOT_FOUND)
+            with file.open("rb") as media:
+                self.stream_capture(media, CAPTURE_TYPES[file.suffix])
+
+        def stream_capture(self, media, content_type):
+            size = os.fstat(media.fileno()).st_size
+            span = byte_range(self.headers.get("Range"), size)
+            if span is False:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
+            start, end = span or (0, size - 1)
+            self.send_response(HTTPStatus.PARTIAL_CONTENT if span else HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Accept-Ranges", "bytes")
+            if span:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.end_headers()
+            try:
+                media.seek(start)
+                remaining = end - start + 1
+                while remaining:
+                    chunk = media.read(min(remaining, 128 * 1024))
+                    if not chunk:
+                        log.warning("Video ended before the requested range was complete")
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the browser stopped loading the video
+
+        def do_POST(self):
+            url = urlparse(self.path)
+            parts = url.path.strip("/").split("/")
+            if parts == ["api", "animation", "analyze"]:
+                return self.analyze_media(parse_qs(url.query))
+            if parts == ["api", "captures", "analyze"]:
+                return self.analyze_saved(parse_qs(url.query))
+            try:
+                body = self.read_json()
+                if parts == ["api", "groups"]:
+                    group_id = hub.create_group(body)
+                    return self.send_json({**hub.snapshot(), "created": group_id})
+                if parts[:2] == ["api", "groups"] and (len(parts) == 3 or parts[-1] == "delete"):
+                    if type(body.get("revision")) is not int:
+                        raise RevisionConflict()
+                if len(parts) == 3 and parts[:2] == ["api", "groups"]:
+                    hub.update_group(parts[2], body)
+                elif len(parts) == 4 and parts[:2] == ["api", "groups"] and parts[3] == "command":
+                    show = hub.shows[parts[2]]
+                    action = body.get("action")
+                    if action not in COMMANDS:
+                        raise ValueError("Unknown action")
+                    cmd = {"action": action}
+                    if action == "goto":
+                        playlist = show.cfg["playlist"]
+                        if "item_id" in body:
+                            if not any(item["id"] == body["item_id"] for item in playlist):
+                                raise RevisionConflict()
+                            cmd["item_id"] = body["item_id"]
+                        else:
+                            index = int(body["index"])
+                            if not 0 <= index < len(playlist):
+                                raise ValueError("Scene index out of range")
+                            cmd["item_id"] = playlist[index]["id"]
+                    show.submit(cmd)
+                elif len(parts) == 4 and parts[:2] == ["api", "groups"] and parts[3] == "delete":
+                    hub.delete_group(parts[2], body["revision"])
+                elif parts == ["api", "devices", "refresh"]:
+                    hub.refresh_devices()
+                else:
+                    return self.send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+            except RevisionConflict as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.CONFLICT)
+            except OSError as err:
+                log.error("Failed to save configuration: %s", err)
+                return self.send_json({"error": "Could not save the configuration."}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            except KeyError:
+                return self.send_json({"error": "Group not found"}, HTTPStatus.NOT_FOUND)
+            except (ValueError, TypeError) as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.BAD_REQUEST)
+            except GoveeError as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.BAD_GATEWAY)
+            self.send_json(hub.snapshot())
+
+        def analyze_saved(self, query):
+            key = captures.capture_name(query)
+            item = next((p for g in hub.cfg["groups"] for p in g["playlist"] if p["id"] == key), None) if hub else None
+            source = item_capture(item) if item else saved_capture(query)
+            if not source:
+                return self.send_json({"error": "No saved video for this item."}, HTTPStatus.NOT_FOUND)
+            if not analysis_slot.acquire(blocking=False):
+                return self.send_json({"error": "Another clip is being analyzed. Try again when it finishes."},
+                                      HTTPStatus.SERVICE_UNAVAILABLE)
+            try:
+                with open(source, "rb") as media:
+                    result = analyze(media, camera=True)
+                return self.send_json({**result, "video": f"/captures/{source.name}"})
+            except ValueError as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.BAD_REQUEST)
+            except AnalysisUnavailable as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.SERVICE_UNAVAILABLE)
+            finally:
+                analysis_slot.release()
+
+        def analyze_media(self, query):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return self.send_json({"error": "Invalid file size"}, HTTPStatus.BAD_REQUEST)
+            if length > MAX_MEDIA_BYTES:
+                return self.send_json({"error": "Choose a file up to 64 MiB."},
+                                      HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            if length <= 0 or self.headers.get("Content-Type") != "application/octet-stream":
+                return self.send_json({"error": "Send one GIF, MP4, or MOV file."}, HTTPStatus.BAD_REQUEST)
+            if not analysis_slot.acquire(blocking=False):
+                return self.send_json({"error": "Another clip is being analyzed. Try again when it finishes."},
+                                      HTTPStatus.SERVICE_UNAVAILABLE)
+            try:
+                self.connection.settimeout(15)
+                with tempfile.TemporaryFile() as media:
+                    while length:
+                        chunk = self.rfile.read(min(length, 128 * 1024))
+                        if not chunk:
+                            raise ValueError("The clip upload did not finish.")
+                        media.write(chunk)
+                        length -= len(chunk)
+                    media.seek(0)
+                    target = capture_path(query)
+                    result = analyze(media, camera=bool(target))
+                    if target:
+                        captures.CAPTURES.mkdir(exist_ok=True)
+                        try:
+                            media.seek(0)
+                            save_clip(media, target)
+                        except Exception:  # the analysis already read the clip; keep it as recorded
+                            log.warning("Could not rewrite the clip; saving it as recorded", exc_info=True)
+                            media.seek(0)
+                            with open(target, "wb") as out:
+                                shutil.copyfileobj(media, out)
+                        result["video"] = f"/captures/{target.name}"
+                    return self.send_json(result)
+            except (BrokenPipeError, ConnectionResetError):
+                log.info("The client closed the clip analysis request")
+            except TimeoutError:
+                return self.send_json({"error": "The clip upload timed out."}, HTTPStatus.REQUEST_TIMEOUT)
+            except ValueError as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.BAD_REQUEST)
+            except AnalysisUnavailable as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.SERVICE_UNAVAILABLE)
+            finally:
+                analysis_slot.release()
+
+    return Handler

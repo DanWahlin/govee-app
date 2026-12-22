@@ -1,5 +1,7 @@
 """Browser regression tests. Use a temporary playlist and simulated lights only."""
 from importlib.util import find_spec
+import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -7,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import app
-from test_animation import TabletopLan, tabletop_hub
+from test_animation import sample_playlist, tabletop_hub
 
 
 @unittest.skipUnless(find_spec("playwright"), "Install Playwright to run the browser tests")
@@ -17,13 +19,12 @@ class DashboardTests(unittest.TestCase):
         from playwright.sync_api import sync_playwright
 
         playwright = cls.enterClassContext(sync_playwright())
-        cls.browser = playwright.chromium.launch(channel="chrome")
+        cls.browser = playwright.chromium.launch(channel=os.getenv("PLAYWRIGHT_CHANNEL", "chrome"))
         cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch("app.CAPTURES", folder / "captures"))
-        self.enterContext(patch("app.FollowerLan", TabletopLan))
+        self.enterContext(patch("captures.CAPTURES", folder / "captures"))
         self.hub = tabletop_hub(folder / "config.json")
         self.show = next(iter(self.hub.shows.values()))
         self.addCleanup(self.show.close)
@@ -33,8 +34,95 @@ class DashboardTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.page = self.browser.new_page(viewport={"width": 390, "height": 844})
         self.addCleanup(self.page.close)
-        self.page.goto(f"http://127.0.0.1:{server.server_port}/")
+        self.base = f"http://127.0.0.1:{server.server_port}"
+        self.page.goto(self.base)
         self.page.locator(".row").first.wait_for()
+
+    def test_stale_browser_cannot_replace_a_newer_save(self):
+        from playwright.sync_api import expect
+
+        other = self.browser.new_page()
+        self.addCleanup(other.close)
+        other.goto(self.base)
+        other.locator(".act-edit").first.click()
+        other.locator(".item-length select").select_option("120")
+        revision = self.show.cfg["revision"]
+        self.page.locator(".act-edit").first.click()
+        self.page.locator(".item-length select").select_option("300")
+        self.page.locator(".act-save").click()
+        expect(other.locator(".act-save")).to_be_disabled()
+        expect(other.locator("#item-info")).to_contain_text("playlist changed")
+        response = other.request.post(f"{self.base}/api/groups/{self.show.id}",
+                                      data={"revision": revision, "playlist": []})
+        self.assertEqual(response.status, 409)
+        self.assertEqual(self.show.cfg["playlist"][0]["length_seconds"], 300)
+
+    def test_large_playlist_polls_and_edits_do_not_resend_timelines(self):
+        from playwright.sync_api import expect
+
+        timeline = {"duration_ms": 60000, "palette": ["#FF0000", "#0000FF"],
+                    "cues": [{"at_ms": i * 250, "colors": ["#FF0000" if i % 2 else "#0000FF"] * 4}
+                             for i in range(240)]}
+        items = [dict(sample_playlist()[0], timeline=timeline) for _ in range(13)]
+        body = {"playlist": items, "revision": self.show.cfg["revision"]}
+        self.assertGreater(len(json.dumps(body, separators=(",", ":"))), 200000)
+        response = self.page.request.post(f"{self.base}/api/groups/{self.show.id}", data=body)
+        self.assertTrue(response.ok)
+        version = response.json()["version"]
+        compact = self.page.request.get(self.base + "/api/state", headers={"X-Show-Version": version})
+        self.assertNotIn("playlist", compact.json()["groups"][0])
+        self.assertLess(len(compact.body()), len(response.body()) // 10)
+        self.page.reload()
+        expect(self.page.locator(".row")).to_have_count(13)
+        with self.page.expect_request(lambda req: req.method == "POST") as request:
+            self.page.locator(".act-enabled").last.click()
+        self.assertLess(len(request.value.post_data), 500)
+        expect(self.page.locator(".row.disabled")).to_have_count(1)
+        self.assertEqual(self.show.cfg["playlist"][-1]["timeline"], timeline)
+        self.assertTrue(self.show.cfg["playlist"][0]["enabled"])
+
+    def test_cancel_camera_stops_late_stream_and_does_not_request_it_twice(self):
+        from playwright.sync_api import expect
+
+        self.page.evaluate("""() => {
+          window.requests = 0;
+          window.stopped = 0;
+          navigator.mediaDevices.getUserMedia = () => {
+            window.requests++;
+            return new Promise(resolve => {
+              window.finish = () => resolve({getTracks: () => [{stop: () => window.stopped++}]});
+            });
+          };
+        }""")
+        self.page.locator("#btn-capture-all").click()
+        expect(self.page.locator("#camera-dialog")).to_be_visible()
+        self.assertEqual(self.page.evaluate("window.requests"), 1)
+        self.page.keyboard.press("Escape")
+        expect(self.page.locator("#camera-dialog")).to_be_hidden()
+        self.page.evaluate("window.finish()")
+        self.assertEqual(self.page.evaluate("window.stopped"), 1)
+
+    def test_saved_video_review_changes_only_the_selected_duplicate(self):
+        from playwright.sync_api import expect
+
+        self.hub.update_group(self.show.id, {"playlist_edit": {"op": "add", "item": sample_playlist()[0]}})
+        first, _, last = self.show.cfg["playlist"]
+        self.page.route("**/api/captures", lambda route: route.fulfill(json={"saved": [last["id"]]}))
+        timeline = {"duration_ms": 250, "palette": ["#123456"],
+                    "cues": [{"at_ms": 0, "colors": ["#123456"] * 4}]}
+        self.page.route(f"**/api/captures/analyze?save={last['id']}", lambda route: route.fulfill(json=timeline))
+        self.page.reload()
+        self.page.locator("#btn-capture-all").click()
+        expect(self.page.locator("#camera-items .tag-saved")).to_have_count(1)
+        picks = self.page.locator("#camera-items input")
+        picks.nth(0).uncheck()
+        picks.nth(1).uncheck()
+        self.page.locator("#camera-start").click()
+        expect(self.page.locator("#camera-start")).to_have_text("Save selected")
+        self.page.locator("#camera-start").click()
+        expect(self.page.locator("#camera-dialog")).to_be_hidden()
+        self.assertEqual(self.show.cfg["playlist"][0], first)
+        self.assertEqual(self.show.cfg["playlist"][-1]["colors"], ["#123456"])
 
     def test_cancel_in_picker_or_new_scene_dialog_does_not_write_playlist(self):
         from playwright.sync_api import expect

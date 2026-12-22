@@ -1,5 +1,6 @@
 """Small Govee Platform API client with a per-device rate limiter."""
 import collections
+from contextvars import ContextVar
 import http.client
 import json
 import logging
@@ -13,6 +14,7 @@ HOST = "openapi.api.govee.com"
 BASE = "/router/api/v1/"
 PER_DEVICE_PER_MINUTE = 9  # Govee allows about 10 calls per device per minute
 log = logging.getLogger("govee")
+request_wait = ContextVar("request_wait", default=time.sleep)
 
 
 class GoveeError(RuntimeError):
@@ -28,9 +30,8 @@ def load_key(env_path=Path.home() / ".env"):
 
 
 class Govee:
-    def __init__(self, key, on_wait=None):
+    def __init__(self, key):
         self.key = key
-        self.on_wait = on_wait
         self._calls = collections.defaultdict(collections.deque)
         self._lock = threading.Lock()
         self.day = time.strftime("%Y-%m-%d")
@@ -54,15 +55,14 @@ class Govee:
                     calls.append(now)
                     return
                 wait = 60 - (now - calls[0]) + 0.1
-            if self.on_wait:
-                self.on_wait(wait)
-            time.sleep(wait)
+            request_wait.get()(wait)
 
     def _call(self, path, payload=None, retries=2):
-        if payload and "device" in payload:
-            self._throttle(payload["device"])
         body = None if payload is None else json.dumps({"requestId": str(uuid.uuid4()), "payload": payload})
         for attempt in range(retries + 1):
+            request_wait.get()(0)
+            if payload and "device" in payload:
+                self._throttle(payload["device"])
             self._count()
             conn = http.client.HTTPSConnection(HOST, timeout=10)
             try:
@@ -71,11 +71,11 @@ class Govee:
                 resp = conn.getresponse()
                 raw = resp.read()
                 if resp.status == 429:
+                    if attempt == retries:
+                        raise GoveeError(f"Gave up on {path} after rate limiting")
                     wait = 20 * (attempt + 1)
                     log.warning("Govee rate limit on %s; waiting %ss", path, wait)
-                    if self.on_wait:
-                        self.on_wait(wait)
-                    time.sleep(wait)
+                    request_wait.get()(wait)
                     continue
                 if resp.status != 200:
                     raise GoveeError(f"HTTP {resp.status} on {path}")
@@ -86,23 +86,23 @@ class Govee:
             except (OSError, http.client.HTTPException, ValueError) as err:
                 if attempt == retries:
                     raise GoveeError(f"No valid response on {path}: {err}") from None
-                time.sleep(2)
+                request_wait.get()(2)
             finally:
                 conn.close()
-        raise GoveeError(f"Gave up on {path} after rate limiting")
 
     def devices(self):
         return self._call("user/devices").get("data", [])
 
-    def diy_scenes(self, dev):
-        data = self._call("device/diy-scenes", {"sku": dev["sku"], "device": dev["device"]})
-        caps = data.get("payload", {}).get("capabilities", [])
-        return {o["name"]: o["value"] for c in caps for o in c.get("parameters", {}).get("options", [])}
-
-    def light_scenes(self, dev):
-        data = self._call("device/scenes", {"sku": dev["sku"], "device": dev["device"]})
+    def _scene_options(self, path, dev):
+        data = self._call(path, {"sku": dev["sku"], "device": dev["device"]})
         caps = data.get("payload", {}).get("capabilities", [])
         return [(o["name"], o["value"]) for c in caps for o in c.get("parameters", {}).get("options", [])]
+
+    def diy_scenes(self, dev):
+        return dict(self._scene_options("device/diy-scenes", dev))
+
+    def light_scenes(self, dev):
+        return self._scene_options("device/scenes", dev)
 
     def state(self, dev):
         data = self._call("device/state", {"sku": dev["sku"], "device": dev["device"]})

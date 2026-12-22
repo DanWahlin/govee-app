@@ -49,6 +49,28 @@ BLOCK_STEP_SECONDS = {"blocks-right": 2.0, "blocks-left": 2.0, "blocks-mix": 4.5
 BAND_BLOCKS = 2
 
 
+def effect_metadata():
+    """Timing, geometry and help for the same effects that drive LAN output."""
+    descriptions = {
+        "sweep-down": "Moves a band of color from top to bottom in {seconds} seconds.",
+        "sweep-up": "Moves a band of color from bottom to top in {seconds} seconds.",
+        "fade": "Brightens and dims the colors together every {seconds} seconds.",
+        "mix": "Shifts colors by one segment every {seconds} seconds.",
+        "blocks-right": "Moves right by 8 strands every {seconds} seconds.",
+        "blocks-left": "Moves left by 8 strands every {seconds} seconds.",
+        "blocks-mix": "Shifts colors in blocks of 8 strands every {seconds} seconds.",
+    }
+    result = {}
+    for key in (*EFFECTS, *BLOCK_EFFECTS):
+        seconds = BLOCK_STEP_SECONDS.get(key, PASS_SECONDS)
+        result[key] = {
+            "seconds": seconds,
+            "band": BAND_BLOCKS if key in BLOCK_EFFECTS else BAND_SEGMENTS,
+            "description": descriptions[key].format(seconds=f"{seconds:g}"),
+        }
+    return result
+
+
 def block_frame(effect, colors, count, step):
     """Return one RGB tuple per block for step number `step` of the effect."""
     palette = [_rgb(c) for c in colors]

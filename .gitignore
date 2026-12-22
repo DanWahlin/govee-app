@@ -5,3 +5,4 @@ __pycache__/
 .venv/
 captures/
 /config.json
+/*.json.bak

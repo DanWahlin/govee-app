@@ -1,0 +1,2 @@
+-r requirements-animation.txt
+playwright==1.66.0

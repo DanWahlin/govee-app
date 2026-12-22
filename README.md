@@ -71,6 +71,17 @@ The app creates `config.json` in the repository folder to store groups and playl
 It stores lights by device ID, so a name change in Govee Home does not break a group.
 Git ignores `config.json` and the `captures/` directory.
 
+### Upgrade an existing installation
+
+Stop the old server before starting the updated one. Use the same start command as
+before, then reload each browser. The first time the app upgrades an older configuration,
+it saves the original as `config.json.bak` unless that backup already exists. Each
+playlist entry gets a permanent ID, so two copies of a scene can have different colors
+and recordings. The app still reads existing name-based recordings. It does not rename them.
+
+If two browsers edit the same group, the app rejects a save based on an older version.
+Reopen the scene or group to see the latest settings before you edit it again.
+
 ### Troubleshooting
 
 - **Missing or rejected key:** Check the `GOVEE_API_KEY` line in `~/.env` and restart the app.
@@ -159,7 +170,7 @@ the app turns segment mode off so the light returns to normal control.
 For local area network (LAN) effects, enable **LAN Control** for the light in Govee Home
 and connect the Mac and the light to the same network.
 If the app can't find the light, it uses fixed colors and reports why under **Activity**.
-Segment mode works on the Ramada permanent lights (H706A). On the Ramada icicles (H80D1), it
+Segment mode works on H706A permanent lights. On H80D1 icicles, it
 lights only the first 30 or so strands, so icicles get slower **block effects** instead:
 **Left to right**, **Right to left**, and **Mix palette**. A block command colors 8 strands
 (one of the light's 10 segments) and reaches every strand. Block 1 is next to the power source.
@@ -173,7 +184,8 @@ the delay between commands to the lights.
 
 ## GIF and video timelines
 
-To turn off the LAN timeline option, set `LAN_ANIMATION_ENABLED = False` in `app.py`.
+To turn off LAN effects and timeline playback, set `LAN_ANIMATION_ENABLED = False` in
+`config.py` and restart the server.
 
 In a playlist row, select **Edit**, open **Video timeline**, and select **From GIF or video**. Choose an original GIF or a recording
 of one full loop (MP4 or MOV, up to 60 seconds and 64 MiB). For a recording, keep the net
@@ -255,13 +267,34 @@ edits apply the next time the scene starts.
   uses about 60 calls per hour while idle and about 400 to 600 calls per hour while it plays
   1-minute scenes. Use longer scenes if you run many groups for many hours.
 
-## Browser tests
+## Project structure
 
-The browser tests use simulated lights and a temporary playlist. They do not require
-a Govee API key. Install the [optional media packages](#gif-video-and-camera-setup)
-and Google Chrome. From the repository folder, run:
+| File or directory | Responsibility |
+| --- | --- |
+| `app.py`, `server.py` | Start and stop the app, serve files, and handle HTTP requests |
+| `config.py`, `groups.py`, `playlist.py` | Upgrade and store configurations, validate edits, and manage groups |
+| `playback.py`, `effects.py` | Schedule shows, select follower output, and calculate frames |
+| `govee.py`, `follower_lan.py` | Send cloud and local network commands |
+| `animation.py`, `captures.py` | Analyze media and locate saved clips |
+| `static/app.js`, `static/js/`, `static/css/` | Connect the dashboard to native browser modules and styles. No build step is required. |
+
+`GET /api/state` returns the configuration and playback status. Send the returned `version`
+in the `X-Show-Version` header on the next poll to omit unchanged settings and playlists.
+Use the group's `revision` for edits or deletion. A stale or missing revision returns
+HTTP 409. Playlist changes use the entry ID, not the Govee scene ID or display name.
+
+## Development and tests
+
+Tests use simulated lights and temporary playlists. No Govee API key, physical lights,
+or camera are required. Use Python 3.12 or later and Google Chrome. From the repository
+folder, run:
 
 ```bash
-.venv/bin/python -m pip install playwright
-.venv/bin/python -m unittest test_ui
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m unittest discover -v
 ```
+
+To use Playwright's Chromium instead of Chrome, run `.venv/bin/python -m playwright install chromium`
+and set `PLAYWRIGHT_CHANNEL=chromium` for the test command. GitHub Actions runs the tests
+and checks the browser modules on pushes and pull requests.
