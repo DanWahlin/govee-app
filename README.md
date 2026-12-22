@@ -98,6 +98,77 @@ On a trusted home network, run `python3 app.py --host 0.0.0.0` instead of the de
 start command. On a phone on the same network, open `http://<mac-local-ip>:8787`.
 Replace `<mac-local-ip>` with the Mac's local IP address.
 
+## Run on Linux as a service
+
+You can run the app on an always-on Linux computer, for example a small PC on the same
+network as the lights. A systemd user service starts the app when the computer starts,
+even if nobody logs in, and starts it again if it stops with an error. These steps were
+tested on Omarchy (Arch Linux) with Python 3.13.
+
+1. Install Python 3.12 or later and Git. Then put the app in `~/projects/govee-app`.
+   The service template uses this folder.
+
+   ```bash
+   mkdir -p ~/projects && cd ~/projects
+   git clone https://github.com/DanWahlin/govee-app.git
+   cd govee-app
+   python3 -m venv .venv
+   .venv/bin/python -m pip install -r requirements-animation.txt
+   ```
+
+2. Put the API key in a separate file for the service. The service sets `HOME` to
+   `~/.config/govee-app`, so the app reads `~/.config/govee-app/.env`, not `~/.env`.
+
+   ```bash
+   mkdir -p ~/.config/govee-app && chmod 700 ~/.config/govee-app
+   nano ~/.config/govee-app/.env      # add: GOVEE_API_KEY=replace_with_your_key
+   chmod 600 ~/.config/govee-app/.env
+   ```
+
+3. Find the network interface that connects to the lights with `ip -br link`. Copy the
+   template, and change `enp0s25` in `ExecStartPre` to that interface. The service waits
+   until LAN discovery uses this interface, so a VPN such as Tailscale can't take the
+   discovery traffic at startup.
+
+   ```bash
+   mkdir -p ~/.config/systemd/user
+   cp deploy/govee-app.service ~/.config/systemd/user/
+   nano ~/.config/systemd/user/govee-app.service
+   systemctl --user daemon-reload
+   systemctl --user enable --now govee-app.service
+   sudo loginctl enable-linger "$USER"   # start at boot without a login
+   ```
+
+4. If the computer uses a firewall, let the home network open the dashboard and send
+   Govee discovery replies. For example, with UFW and a `192.168.1.0/24` network:
+
+   ```bash
+   sudo ufw allow from 192.168.1.0/24 to any port 8787 proto tcp
+   sudo ufw allow from 192.168.1.0/24 to any port 4002 proto udp
+   ```
+
+5. Open `http://<computer-ip>:8787` from a browser on the same network. To see the status
+   and the log, run:
+
+   ```bash
+   systemctl --user status govee-app.service --no-pager
+   journalctl --user -u govee-app.service -n 50 --no-pager
+   ```
+
+Make sure that the computer does not suspend when it is idle. While a show plays, the app
+holds a `systemd-inhibit` sleep lock, but the computer must be awake to start the next
+scheduled show. Browsers allow the camera only on `localhost` or HTTPS, so record camera
+captures from a browser on the Linux computer, or serve the app over HTTPS.
+
+To update the app, wait until no show plays. Then run:
+
+```bash
+cd ~/projects/govee-app
+git pull --ff-only
+.venv/bin/python -m pip install -r requirements-animation.txt
+systemctl --user restart govee-app.service
+```
+
 ## Features
 
 - Select **Group options** to create a group or edit the current group and its lights.
@@ -124,7 +195,10 @@ Replace `<mac-local-ip>` with the Mac's local IP address.
 - **From photo**: in a scene's editor, choose or drop a photo of the lead light while the scene
   plays. The page finds up to 6 main colors, skips dark and dull areas, and sets each color to full
   brightness. Change the colors if necessary, then select **Save**. The photo stays in the browser.
-- While a show plays, the app keeps the Mac awake (`caffeinate -i`).
+- While a show plays, the app prevents sleep: `caffeinate -i` on macOS, and a `systemd-inhibit`
+  sleep lock on Linux. If neither is available, the app logs a warning and the show continues.
+  To turn this off, stop the app, set `"prevent_sleep_while_active": false` in `config.json`,
+  and start the app again.
 - Use the sun and moon switch in the top bar to change between light and dark themes. Each
   browser remembers its own choice. Dark is the default.
 
@@ -274,9 +348,11 @@ edits apply the next time the scene starts.
 | `app.py`, `server.py` | Start and stop the app, serve files, and handle HTTP requests |
 | `config.py`, `groups.py`, `playlist.py` | Upgrade and store configurations, validate edits, and manage groups |
 | `playback.py`, `effects.py` | Schedule shows, select follower output, and calculate frames |
+| `power.py` | Prevent sleep while a show plays |
 | `govee.py`, `follower_lan.py` | Send cloud and local network commands |
 | `animation.py`, `captures.py` | Analyze media and locate saved clips |
 | `static/app.js`, `static/js/`, `static/css/` | Connect the dashboard to native browser modules and styles. No build step is required. |
+| `deploy/govee-app.service` | systemd user service template for Linux |
 
 `GET /api/state` returns the configuration and playback status. Send the returned `version`
 in the `X-Show-Version` header on the next poll to omit unchanged settings and playlists.

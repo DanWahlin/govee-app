@@ -1,7 +1,6 @@
 """Device catalog, group configuration and show coordination."""
 from copy import deepcopy
 import re
-import subprocess
 import threading
 import time
 import uuid
@@ -13,6 +12,7 @@ from follower_lan import FollowerLan
 from govee import GoveeError, has, segment_count
 from playback import GroupShow
 from playlist import FOLLOWER_CHOICES, FOLLOWER_FIXED, PlaylistValidator, RevisionConflict
+from power import SleepInhibitor
 
 SCENE_CACHE_SECONDS = 600
 DAILY_LIMIT = 10000
@@ -35,7 +35,7 @@ class Hub:
         self.lock = threading.RLock()
         self.devices = {}
         self.scene_cache = {}
-        self.caffeinate = None
+        self.sleep_lock = SleepInhibitor()
         self.refresh_devices()
         self.validator = PlaylistValidator(self)
         self.cfg = load_config(self.cfg_path, self.devices, self.find_scene)
@@ -215,15 +215,10 @@ class Hub:
         self.update_awake()
 
     def update_awake(self):
-        if not self.cfg.get("prevent_sleep_while_active"):
-            return
         with self.lock:
-            awake = any(s.status != "idle" for s in self.shows.values())
-            if awake and self.caffeinate is None:
-                self.caffeinate = subprocess.Popen(["caffeinate", "-i"])
-            elif not awake and self.caffeinate is not None:
-                self.caffeinate.terminate()
-                self.caffeinate = None
+            active = bool(self.cfg.get("prevent_sleep_while_active")) and any(
+                s.status != "idle" for s in self.shows.values())
+            self.sleep_lock.hold(active)
 
     def close(self):
         for show in list(self.shows.values()):

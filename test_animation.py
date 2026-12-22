@@ -2,6 +2,7 @@ import io
 import json
 from copy import deepcopy
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import unittest
@@ -18,6 +19,7 @@ from govee import GoveeError, request_wait
 from follower_lan import FollowerLan
 from captures import item_capture
 from effects import effect_frame
+from power import SleepInhibitor, inhibit_command
 
 NET = "00:00:00:00:00:00:00:01"
 ICICLES = "00:00:00:00:00:00:00:02"
@@ -653,6 +655,54 @@ class PlaybackTests(unittest.TestCase):
         playlist[0]["follower_scenes"] = {PERMANENT: {"kind": "diy", "value": 11}}
         with self.assertRaisesRegex(ValueError, "one choice"):
             self.hub.update_group(self.group_id, {"playlist": playlist})
+
+    def test_sleep_lock_is_held_only_while_a_show_plays(self):
+        self.hub.cfg["prevent_sleep_while_active"] = True
+        with patch.object(self.hub.sleep_lock, "hold") as hold:
+            self.show.status = "playing"
+            self.hub.update_awake()
+            self.show.status = "idle"
+            self.hub.update_awake()
+        self.assertEqual([c.args for c in hold.call_args_list], [(True,), (False,)])
+
+
+class SleepLockTests(unittest.TestCase):
+    def test_each_platform_uses_its_own_sleep_lock(self):
+        found = lambda name: f"/usr/bin/{name}"
+        self.assertEqual(inhibit_command("darwin", found), ["caffeinate", "-i"])
+        self.assertEqual(inhibit_command("linux", found)[:3],
+                         ["systemd-inhibit", "--what=sleep:idle", "--mode=block"])
+        self.assertIsNone(inhibit_command("linux", lambda name: None))
+        self.assertIsNone(inhibit_command("win32", found))
+
+    def test_release_ends_the_lock_process(self):
+        lock = SleepInhibitor(lambda: [sys.executable, "-c", "import sys; sys.stdin.read()"])
+        lock.hold(True)
+        process = lock.process
+        lock.hold(True)
+        self.assertIs(lock.process, process)
+        self.assertIsNone(process.poll())
+        lock.hold(False)
+        self.assertIsNone(lock.process)
+        self.assertIsNotNone(process.returncode)
+
+    def test_missing_or_failed_lock_is_logged_once_and_does_not_stop_the_show(self):
+        lock = SleepInhibitor(lambda: ["/nonexistent/sleep-lock"])
+        with self.assertLogs("shows", "WARNING") as logs:
+            lock.hold(True)
+            lock.hold(True)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIsNone(lock.process)
+
+        lock = SleepInhibitor(lambda: [sys.executable, "-c", "raise SystemExit(3)"])
+        lock.hold(True)
+        lock.process.wait()
+        with self.assertLogs("shows", "WARNING") as logs:
+            lock.hold(True)
+            lock.hold(True)
+        self.assertIn("exit code 3", logs.output[0])
+        self.assertEqual(len(logs.output), 1)
+        self.assertIsNone(lock.process)
 
 
 class DiscoveryTests(unittest.TestCase):

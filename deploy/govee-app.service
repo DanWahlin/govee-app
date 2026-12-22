@@ -1,0 +1,32 @@
+# Govee Light Shows systemd user service for Linux.
+# Install: see "Run on Linux as a service" in README.md.
+# Change enp0s25 to the wired or Wi-Fi interface on the same network as the lights (ip -br link).
+[Unit]
+Description=Govee Light Shows
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=%h/projects/govee-app
+# The app reads GOVEE_API_KEY from $HOME/.env, so this keeps the key in ~/.config/govee-app/.env.
+Environment=HOME=%h/.config/govee-app
+# Wait until Govee LAN discovery (multicast) uses the physical network, not a VPN such as Tailscale.
+ExecStartPre=/usr/bin/bash -ec 'until /usr/bin/ip -4 route get 239.255.255.250 | /usr/bin/grep -q "dev enp0s25 "; do sleep 3; done'
+ExecStart=%h/projects/govee-app/.venv/bin/python -Bu app.py --host 0.0.0.0 --port 8787
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=90
+KillSignal=SIGINT
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/projects/govee-app
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
