@@ -157,7 +157,10 @@ tested on Omarchy (Arch Linux) with Python 3.13.
 
 Make sure that the computer does not suspend when it is idle. While a show plays, the app
 holds a `systemd-inhibit` sleep lock, but the computer must be awake to start the next
-scheduled show. Browsers allow the camera only on `localhost` or HTTPS, so record camera
+scheduled show. If the disk is encrypted, the computer waits at the disk password prompt
+after each restart or power loss, and the app starts only after you type that password.
+A user service does not need a desktop login.
+Browsers allow the camera only on `localhost` or HTTPS, so record camera
 captures from a browser on the Linux computer, or serve the app over HTTPS.
 
 To update the app, wait until no show plays. Then run:
