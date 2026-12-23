@@ -10,7 +10,6 @@ from follower_lan import MAX_BLOCKS
 from govee import public_segment_count, segment_count
 
 DETAILS_FILE = "light-details.json"
-UPDATE_SECONDS = 24 * 3600
 MIN_SEGMENTS = 2  # Govee uses lower values as placeholders
 MAX_SEGMENTS = MAX_BLOCKS
 
@@ -60,9 +59,6 @@ class LightDetails:
             self.error = f"Could not save the light details: {err.strerror}."
         if self.error:
             log.warning("Light details not updated: %s", self.error)
-
-    def seconds_to_update(self):
-        return min(UPDATE_SECONDS, max(0, self.updated + UPDATE_SECONDS - time.time()))
 
     def automatic(self, dev):
         """Return the segment count without the user's correction."""

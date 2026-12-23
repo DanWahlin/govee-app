@@ -18,7 +18,7 @@ const showError = (text) => message(text, true);
 function sourceText({ signed_in, updated, error }) {
   if (error) return `${error} The app uses the last saved values.`;
   if (updated) return `From your Govee account, ${new Date(updated * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}. ` +
-    (signed_in ? "The app updates these values each day." : "Sign in to update them.");
+    (signed_in ? "If you cut, extend, or add a light, select Update from Govee." : "Sign in to update them.");
   if (signed_in) return "Select Update from Govee to read the exact values.";
   return "These values come from Govee's public API, which can be incorrect. For exact values, sign in to Govee.";
 }

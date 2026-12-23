@@ -279,8 +279,8 @@ number, and Govee Home uses it. To let the app read it:
 2. Enter the email and password of your Govee Home app.
 3. If Govee sends a code by email, enter it and select **Sign in** again.
 
-After that, the app updates the details each day. Select **Update from Govee** to update them
-immediately. Know these points before you sign in:
+The app reads the numbers when you sign in, not on a schedule. If you cut, extend, or add a light,
+select **Update from Govee**. Know these points before you sign in:
 
 - The dashboard uses HTTP, so the password is not encrypted on your network. Sign in on a network
   that you trust, on the computer that runs the app, or through a VPN such as Tailscale.

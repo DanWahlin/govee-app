@@ -10,7 +10,7 @@ from config import DEFAULT_STEP_SECONDS, load_config, save_config
 from effects import BLOCK_EFFECTS, EFFECTS, effect_metadata
 from follower_lan import FollowerLan
 from govee import GoveeError, has, segment_count
-from lights import DETAILS_FILE, UPDATE_SECONDS, LightDetails, LightTest, check_light
+from lights import DETAILS_FILE, LightDetails, LightTest, check_light
 from playback import GroupShow
 from playlist import FOLLOWER_CHOICES, FOLLOWER_FIXED, PlaylistValidator, RevisionConflict
 from power import SleepInhibitor
@@ -38,7 +38,6 @@ class Hub:
         self.cfg = {}
         self.details = LightDetails(cfg_path.with_name(DETAILS_FILE), account)
         self.light_test = LightTest(self)
-        self.closed = threading.Event()
         self.scene_cache = {}
         self.sleep_lock = SleepInhibitor()
         self.refresh_devices()
@@ -49,8 +48,6 @@ class Hub:
         self.shows = {}
         for group in self.cfg["groups"]:
             self._start_show(group)
-        if account:
-            threading.Thread(target=self._update_details_daily, daemon=True, name="light-details").start()
 
     # ----- devices and scenes -----
     def refresh_devices(self):
@@ -80,12 +77,6 @@ class Hub:
     def sign_out(self):
         self.details.account.sign_out()
         self.update_details()
-
-    def _update_details_daily(self):
-        wait = self.details.seconds_to_update()
-        while not self.closed.wait(wait):
-            self.update_details()
-            wait = UPDATE_SECONDS
 
     def save_light(self, device_id, segments, backwards):
         """Save the user's corrections. A value that agrees with Govee stays automatic."""
@@ -277,7 +268,6 @@ class Hub:
             self.sleep_lock.hold(active)
 
     def close(self):
-        self.closed.set()
         self.light_test.finish()
         for show in list(self.shows.values()):
             show.close()
