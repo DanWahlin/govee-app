@@ -1,7 +1,6 @@
 import { $, escapeHtml } from "./ui.js";
 import { data, receivedAt } from "./state.js";
 
-const ICICLE_MODELS = new Set(["H80D1", "H70D1", "H70D2"]);
 const ICICLE_LEDS_PER_STRAND = [3, 5, 7, 5, 3];
 const ICICLE_PREVIEW_STRANDS = 10;
 const previews = new WeakMap();
@@ -19,9 +18,7 @@ export function renderLights(g) {
   $("#leader-scene").textContent = colors ? `${g.current.kind === "diy" ? "DIY scene" : "Scene"} · ${g.current.name}` : "No scene";
 
   const wrap = $("#followers");
-  const followers = g.followers.map((f) => ({
-    ...f, icicles: /icicle/i.test(f.name) || ICICLE_MODELS.has(data.devices.find((d) => d.id === f.id)?.sku),
-  }));
+  const { followers } = g;
   const key = JSON.stringify(followers);
   if (wrap.dataset.key !== key) {
     wrap.dataset.key = key;

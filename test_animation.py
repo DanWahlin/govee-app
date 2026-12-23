@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 from copy import deepcopy
@@ -17,7 +18,7 @@ from groups import Hub
 from playback import GroupShow
 from playlist import RevisionConflict
 from govee import GoveeError, request_wait
-from follower_lan import FollowerLan
+from follower_lan import FollowerLan, _block_packet
 from captures import item_capture
 from effects import effect_frame
 from power import SleepInhibitor, inhibit_command
@@ -38,6 +39,12 @@ def gif_fixture():
     return media
 
 
+def segment_cap(count, instance="segmentedColorRgb"):
+    return {"instance": instance, "parameters": {
+        "fields": [{"fieldName": "segment", "elementRange": {"max": count - 1}}],
+    }}
+
+
 class TabletopCloud:
     calls_today = 0
 
@@ -48,11 +55,6 @@ class TabletopCloud:
     def devices(self):
         def cap(name):
             return {"instance": name}
-
-        def segment_cap(count):
-            return {"instance": "segmentedColorRgb", "parameters": {
-                "fields": [{"fieldName": "segment", "elementRange": {"max": count - 1}}],
-            }}
 
         return [
             {"device": NET, "sku": "H8811", "deviceName": "Demo net",
@@ -688,6 +690,28 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(self.hub.lan.modes, [])
         self.assertNotIn(blue, [rgb for _, rgb, _ in self.hub.lan.blocks])
         self.assertEqual(self.show.snapshot()["effects"]["targets"], {ICICLES: "blocks-right"})
+
+    def test_front_icicle_models_get_block_effects_on_their_real_segments(self):
+        """Govee lists 15 color segments but 10 brightness segments for H70D1 and H70D2."""
+        for sku, name in (("H70D1", "Upper"), ("H70D2", "Down"), ("H9999", "Icicle Lights New")):
+            with self.subTest(sku=sku):
+                dev = self.hub.devices[ICICLES]
+                dev.update(sku=sku, deviceName=name, capabilities=[
+                    segment_cap(15), segment_cap(10, "segmentedBrightness")])
+                follower = next(f for f in self.show.snapshot()["followers"] if f["id"] == ICICLES)
+                self.assertEqual((follower["segments"], follower["icicles"]), (10, True))
+                self.assertEqual(follower["effects"], ["blocks-right", "blocks-left", "blocks-mix"])
+        self.play_blocks([10.1, 10.45])
+        self.assertEqual({b for _, _, blocks in self.hub.lan.blocks for b in blocks}, set(range(10)))
+        self.show.set_follower(self.hub.devices[ICICLES], ["#FF0000"], False, False)
+        self.assertEqual(self.cloud.calls[-1], ("segments", ICICLES, tuple(range(10)), "#FF0000"))
+
+    def test_block_command_can_address_more_than_16_segments(self):
+        packet = json.loads(_block_packet((1, 2, 3), 1 << 0 | 1 << 9 | 1 << 19))
+        data = base64.b64decode(packet["msg"]["data"]["command"][0])
+        self.assertEqual(len(data), 20)
+        self.assertEqual(data[4:7], bytes((1, 2, 3)))
+        self.assertEqual(data[12:19], bytes((0x01, 0x02, 0x08, 0, 0, 0, 0)))
 
     def test_block_effect_resends_blocks_that_failed(self):
         self.hub.lan.failures = {ICICLES}

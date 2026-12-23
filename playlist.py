@@ -11,9 +11,7 @@ MAX_STEP_SECONDS = 3600
 
 FOLLOWER_CHOICES = ("follower_scenes", "follower_effects")
 FOLLOWER_FIXED = "follower_fixed"
-# Real-light tests: these models light only some strands in LAN segment mode, but block
-# commands reach every strand if they arrive slowly.
-BLOCK_EFFECT_SKUS = {"H80D1"}
+ICICLE_SKUS = {"H80D1", "H70D1", "H70D2"}
 
 
 class RevisionConflict(Exception):
@@ -39,11 +37,20 @@ def follower_choices(group, item):
     return scenes, effects
 
 
+def is_icicle(dev):
+    """Icicle lights, including models that are not in the list but have "icicle" in the name."""
+    return dev.get("sku") in ICICLE_SKUS or "icicle" in dev.get("deviceName", "").lower()
+
+
 def effects_for(dev):
-    """The LAN effects a light can play: block effects, segment effects, or none."""
+    """The LAN effects a light can play: block effects, segment effects, or none.
+
+    Real-light tests on H80D1: icicles light only some strands in LAN segment mode, but block
+    commands reach every strand if they arrive slowly.
+    """
     if not segment_count(dev):
         return {}
-    return BLOCK_EFFECTS if dev.get("sku") in BLOCK_EFFECT_SKUS else EFFECTS
+    return BLOCK_EFFECTS if is_icicle(dev) else EFFECTS
 
 
 def follower_outputs(group, item, devices):

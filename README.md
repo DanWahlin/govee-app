@@ -259,9 +259,17 @@ For local area network (LAN) effects, enable **LAN Control** for the light in Go
 and connect the Mac and the light to the same network.
 If the app can't find the light, it uses fixed colors and reports why under **Activity**.
 Segment mode works on H706A permanent lights. On H80D1 icicles, it
-lights only the first 30 or so strands, so icicles get slower **block effects** instead:
-**Left to right**, **Right to left**, and **Mix palette**. A block command colors 8 strands
-(one of the light's 10 segments) and reaches every strand. Block 1 is next to the power source.
+lights only the first 30 or so strands, so icicle lights get slower **block effects** instead:
+**Left to right**, **Right to left**, and **Mix palette**. A block command colors one of the
+light's 10 segments (8 strands on H80D1 and H70D1) and reaches every strand. On H80D1, block 1 is
+next to the power source. The app uses block effects for H80D1, H70D1, and H70D2, and for any
+other light with "icicle" in its name in Govee Home. Of the icicle models, only H80D1 had
+a full test on real lights.
+
+The app gets the model and the number of segments of each light from Govee. For some icicle lights,
+Govee lists 15 color segments but 10 brightness segments. The app uses the smaller number.
+Govee does not supply the number of LEDs or the installed length of a light.
+
 The icicles fall many seconds behind if they get more than a few commands a second, so the app
 sends one command every 0.3 seconds, changes only the blocks that differ, and moves a sweep one
 block every 2 seconds (Mix palette every 4.5 seconds). If Wi-Fi drops a command, the next step

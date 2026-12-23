@@ -40,7 +40,7 @@ def _segment_frame_packet(colors):
 
 def _block_packet(rgb, mask):
     """One ptReal command that sets every block (segment) in the bit mask to one color."""
-    data = bytes([0x33, 0x05, 0x15, 0x01, *rgb, 0, 0, 0, 0, 0, mask & 0xFF, mask >> 8]).ljust(19, b"\0")
+    data = bytes([0x33, 0x05, 0x15, 0x01, *rgb, 0, 0, 0, 0, 0]) + mask.to_bytes(7, "little")
     data += bytes([reduce(lambda a, b: a ^ b, data, 0)])
     # Some lights apply only the first command in a message, so send one per message.
     return _message("ptReal", {"command": [base64.b64encode(data).decode()]})

@@ -56,9 +56,9 @@ def effect_metadata():
         "sweep-up": "Moves a band of color from bottom to top in {seconds} seconds.",
         "fade": "Brightens and dims the colors together every {seconds} seconds.",
         "mix": "Shifts colors by one segment every {seconds} seconds.",
-        "blocks-right": "Moves right by 8 strands every {seconds} seconds.",
-        "blocks-left": "Moves left by 8 strands every {seconds} seconds.",
-        "blocks-mix": "Shifts colors in blocks of 8 strands every {seconds} seconds.",
+        "blocks-right": "Moves right by one block of strands every {seconds} seconds.",
+        "blocks-left": "Moves left by one block of strands every {seconds} seconds.",
+        "blocks-mix": "Shifts colors by one block of strands every {seconds} seconds.",
     }
     result = {}
     for key in (*EFFECTS, *BLOCK_EFFECTS):

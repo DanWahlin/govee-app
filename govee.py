@@ -135,9 +135,12 @@ def has(dev, instance):
 
 
 def segment_count(dev):
+    """The number of segments that can have their own color. Govee lists 15 color segments for
+    some icicle lights that have 10, but lists the brightness segments correctly."""
+    counts = {}
     for cap in dev.get("capabilities", []):
-        if cap.get("instance") == "segmentedColorRgb":
-            for field in cap.get("parameters", {}).get("fields", []):
-                if field.get("fieldName") == "segment":
-                    return field["elementRange"]["max"] + 1
-    return 0
+        for field in cap.get("parameters", {}).get("fields", []):
+            if field.get("fieldName") == "segment" and "elementRange" in field:
+                counts[cap.get("instance")] = field["elementRange"]["max"] + 1
+    color = counts.get("segmentedColorRgb", 0)
+    return min(color, counts.get("segmentedBrightness", color))

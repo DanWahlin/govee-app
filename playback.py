@@ -10,7 +10,7 @@ import config
 from animation import cue_at
 from effects import BLOCK_EFFECTS, BLOCK_STEP_SECONDS, EFFECTS, block_frame, effect_frame
 from govee import GoveeError, request_wait, segment_count
-from playlist import FOLLOWER_CHOICES, effects_for, follower_choices, follower_outputs
+from playlist import FOLLOWER_CHOICES, effects_for, follower_choices, follower_outputs, is_icicle
 
 STATE_POLL_SECONDS = 60
 
@@ -601,6 +601,7 @@ class GroupShow:
                 "followers": [{"id": f, "name": self.hub.name(f),
                                "allows_timeline": f not in defaults and f not in default_effects,
                                "segments": segment_count(self.hub.devices.get(f, {})),
+                               "icicles": is_icicle(self.hub.devices.get(f, {})),
                                "effects": list(effects_for(self.hub.devices.get(f, {})))} for f in cfg["followers"]],
                 "follower_defaults": {key: cfg.get(key, {}) for key in FOLLOWER_CHOICES},
             }
