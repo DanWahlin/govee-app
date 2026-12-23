@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import app
-from test_animation import sample_playlist, tabletop_hub
+from test_animation import ICICLES, PERMANENT, sample_playlist, tabletop_hub
 
 
 @unittest.skipUnless(find_spec("playwright"), "Install Playwright to run the browser tests")
@@ -123,6 +123,61 @@ class DashboardTests(unittest.TestCase):
         expect(self.page.locator("#camera-dialog")).to_be_hidden()
         self.assertEqual(self.show.cfg["playlist"][0], first)
         self.assertEqual(self.show.cfg["playlist"][-1]["colors"], ["#123456"])
+
+    def test_uploaded_clip_offers_its_colors_without_replacing_the_scene_colors(self):
+        from playwright.sync_api import expect
+
+        timeline = {"duration_ms": 250, "palette": ["#FF0000", "#0000FF"],
+                    "cues": [{"at_ms": 0, "colors": ["#FF0000"] * 4}]}
+        self.page.route("**/api/animation/analyze", lambda route: route.fulfill(json=timeline))
+        before = list(self.show.cfg["playlist"][0]["colors"])
+        self.page.locator(".act-edit").first.click()
+        editor = self.page.get_by_role("dialog", name="Color sweep")
+        editor.locator(".motion-summary").click()
+        editor.locator(".motion-input").set_input_files(
+            {"name": "clip.mp4", "mimeType": "video/mp4", "buffer": b"clip"})
+        expect(editor.locator(".motion-found .swatch")).to_have_count(2)
+        expect(editor.locator(".editor-colors input")).to_have_count(len(before))
+        editor.locator(".act-use-colors").click()
+        expect(editor.locator(".motion-found")).to_be_hidden()
+        editor.locator(".act-save").click()
+        expect(editor).to_be_hidden()
+        self.assertEqual(self.show.cfg["playlist"][0]["colors"], timeline["palette"])
+
+    def test_scene_offers_its_colors_from_another_playlist(self):
+        from playwright.sync_api import expect
+
+        self.enterContext(patch.object(self.hub.api, "diy_scenes", return_value={"Color sweep": 1, "Winter glow": 2}))
+        self.hub.scene_cache.clear()
+        self.hub.update_group(self.show.id, {"followers": [PERMANENT], "playlist": []})
+        other = self.hub.create_group({"name": "Front <b>", "leader": ICICLES, "followers": []})
+        self.addCleanup(self.hub.shows[other].close)
+        self.hub.update_group(other, {"playlist": sample_playlist()[:1]})
+        source = json.dumps(self.hub.shows[other].cfg["playlist"])
+        self.page.reload()
+        self.page.locator("#btn-add-scene").click()
+        self.page.locator("#btn-add").click()
+        editor = self.page.get_by_role("dialog", name="Color sweep")
+        offer = editor.locator(".saved-colors .color-offer")
+        expect(offer).to_have_count(1)
+        expect(offer).to_contain_text("Colors in Front <b>")
+        offer.get_by_role("button").click()
+        expect(offer).to_have_count(0)
+        expect(editor.locator(".editor-colors input").first).to_be_focused()
+        editor.locator(".act-add-color").click()
+        expect(offer).to_have_count(1)
+        editor.locator(".editor-colors button").last.click()
+        editor.locator(".act-save").click()
+        expect(editor).to_be_hidden()
+        self.assertEqual(self.show.cfg["playlist"][0]["colors"], sample_playlist()[0]["colors"])
+        self.assertEqual(json.dumps(self.hub.shows[other].cfg["playlist"]), source)
+
+        # A scene that nothing else uses has no offer.
+        self.page.locator("#btn-add-scene").click()
+        self.page.locator("#add-scene").select_option(label="Winter glow")
+        self.page.locator("#btn-add").click()
+        expect(self.page.locator("#editor-dialog .editor-colors input")).to_have_count(2)
+        expect(self.page.locator(".saved-colors .color-offer")).to_have_count(0)
 
     def test_cancel_in_picker_or_new_scene_dialog_does_not_write_playlist(self):
         from playwright.sync_api import expect

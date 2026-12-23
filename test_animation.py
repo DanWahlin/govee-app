@@ -12,7 +12,7 @@ from unittest.mock import patch
 import av
 from PIL import Image
 
-from animation import analyze, cue_at, save_clip, validate_timeline
+from animation import _distinct, analyze, cue_at, save_clip, validate_timeline
 from groups import Hub
 from playback import GroupShow
 from playlist import RevisionConflict
@@ -156,7 +156,7 @@ class AnalyzeTests(unittest.TestCase):
     def test_browser_webm_recording(self):
         self.check_red_then_blue("webm", "libvpx")
 
-    def test_camera_mode_uses_only_the_leds(self):
+    def test_video_of_lights_uses_only_the_leds(self):
         frame = Image.new("RGB", (160, 96), (170, 120, 85))
         for x in range(20, 140, 16):
             for y, glow in ((28, (235, 15, 25)), (64, None)):
@@ -172,9 +172,30 @@ class AnalyzeTests(unittest.TestCase):
             for _ in range(8):
                 clip.mux(stream.encode(av.VideoFrame.from_image(frame)))
             clip.mux(stream.encode())
+        for camera in (True, False):
+            with self.subTest(camera=camera):
+                media.seek(0)
+                palette = analyze(media, camera)["palette"]
+                self.assertEqual(sorted(self.hue(c) for c in palette), ["red", "white"])
+
+    def test_palette_joins_similar_colors_and_drops_traces(self):
+        blues = [(.3, "#2D85FF"), (.2, "#2470FF"), (.1, "#3C9BFF")]
+        self.assertEqual(_distinct([(.38, "#FF0020"), *blues, (.02, "#D9A548")]), ["#2D85FF", "#FF0020"])
+
+    def test_hdr_video_keeps_its_colors(self):
+        media = io.BytesIO()
+        with av.open(media, mode="w", format="mp4") as clip:
+            stream = clip.add_stream("libx264", rate=8)
+            stream.codec_context.width = stream.codec_context.height = 32
+            stream.codec_context.pix_fmt = "yuv420p"
+            stream.codec_context.color_trc = 18
+            # Pure red at normal white level, in HLG with BT.2020 colors.
+            frame = av.VideoFrame.from_image(Image.new("RGB", (32, 32), (164, 60, 29)))
+            for _ in range(8):
+                clip.mux(stream.encode(frame))
+            clip.mux(stream.encode())
         media.seek(0)
-        palette = analyze(media, camera=True)["palette"]
-        self.assertEqual({self.hue(c) for c in palette}, {"red", "white"})
+        self.assertEqual([self.hue(c) for c in analyze(media)["palette"]], ["red"])
 
     @staticmethod
     def hue(color):

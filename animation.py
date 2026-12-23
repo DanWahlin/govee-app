@@ -1,6 +1,8 @@
 """Extract an editable color timeline without changing a Govee scene."""
 from bisect import bisect_right
-from colorsys import rgb_to_hsv
+from colorsys import hsv_to_rgb, rgb_to_hsv
+from functools import cache
+from math import dist, exp
 import re
 import time
 
@@ -8,17 +10,33 @@ MAX_MEDIA_BYTES = 64 * 1024 * 1024
 MAX_DURATION_MS = 60_000
 CUE_MS = 250
 MAX_FRAMES = 3_600
+MAX_ANALYSIS_SECONDS = 90
 MAX_PIXELS = 8_500_000
-MAX_PALETTE = 12
-# Camera clips: the LED centers are overexposed, and the wall and floor around them are lit.
-# Keep only the fully bright LED centers and the saturated glow next to them.
-CAMERA_FRAME_PX = 640
-CAMERA_FRAME_MS = 125
+MAX_PALETTE = 12  # older saved timelines have up to this many
+SUGGESTED_COLORS = 6
+VIDEO_FRAME_MS = 125
+FRAME_PX = 192
+# Colors closer than this (OKLab distance) look the same on the lights, so the palette keeps one.
+SAME_COLOR_DISTANCE = .11
+MIN_COLOR_SHARE = .03
+# Videos of real lights: the LED centers are overexposed, and the wall and floor around them are lit.
+# Keep only the fully bright LED centers and the colored glow next to them.
+LED_FRAME_PX = 640
 LED_CORE_LEVEL = 245
-LED_GLOW_SATURATION = 150
 LED_GLOW_LEVEL = 160
-LED_GLOW_PX = 5
-LED_WHITE_CLEARANCE_PX = 7
+LED_GLOW_REACH_PX = 2
+LED_WHITE_CLEARANCE_PX = 3
+# Cameras show yellow and green LEDs with a pale glow, and white LEDs with a pale blue glow.
+LED_GLOW_SATURATION = 180
+LED_PALE_GLOW_SATURATION = 60
+LED_PALE_GLOW_HUES = range(45, 150)
+# The camera also washes out the glow, so show a color at least this saturated.
+LED_MIN_SATURATION = .7
+# LEDs fill this part of a video of real lights. Outside it, the video is dim, or it is artwork.
+LED_COVERAGE = (.002, .2)
+# iPhones record HDR video: the HLG brightness curve with BT.2020 colors. Normal white is at this level.
+HLG_TRANSFER = 18
+HLG_WHITE = .265
 BLACK = "#000000"
 
 
@@ -87,7 +105,21 @@ def _gif_frames(media, image_module):
             at += duration
 
 
-def _video_frames(media, container, size=192, step_ms=0):
+@cache
+def _hlg_to_srgb():
+    from PIL import ImageFilter
+
+    def convert(*hlg):
+        r, g, b = ((c * c / 3 if c <= .5 else (exp((c - .5599) / .1788) + .2847) / 12) / HLG_WHITE for c in hlg)
+        linear = (1.6605 * r - .5876 * g - .0728 * b, -.1246 * r + 1.1329 * g - .0083 * b,
+                  -.0182 * r - .1006 * g + 1.1187 * b)
+        return tuple(12.92 * c if c <= .0031 else 1.055 * c ** (1 / 2.4) - .055
+                     for c in (min(1, max(0, c)) for c in linear))
+
+    return ImageFilter.Color3DLUT.generate(33, convert)
+
+
+def _video_frames(media, container, size):
     try:
         import av
     except ImportError as err:
@@ -98,6 +130,7 @@ def _video_frames(media, container, size=192, step_ms=0):
             if not clip.streams.video:
                 raise ValueError("This file has no video track.")
             stream = clip.streams.video[0]
+            stream.codec_context.thread_type = "AUTO"
             _check_size(stream.codec_context.width, stream.codec_context.height)
             if stream.duration and stream.time_base and stream.duration * stream.time_base > 60:
                 raise ValueError("Trim the clip to one full loop of 60 seconds or less.")
@@ -111,7 +144,7 @@ def _video_frames(media, container, size=192, step_ms=0):
                     at = round((frame.time - starting_pts) * 1_000)
                 else:
                     at = previous[0] + interval if previous else 0
-                if previous and step_ms and at - previous[0] < step_ms:
+                if previous and 0 < at - previous[0] < VIDEO_FRAME_MS:
                     continue
                 if previous:
                     if at < previous[0]:
@@ -125,6 +158,8 @@ def _video_frames(media, container, size=192, step_ms=0):
                 image = frame.reformat(width=max(1, round(frame.width * scale)),
                                        height=max(1, round(frame.height * scale)),
                                        format="rgb24").to_image()
+                if frame.color_trc == HLG_TRANSFER:
+                    image = image.filter(_hlg_to_srgb())
                 if frame.rotation:
                     image = image.rotate(frame.rotation, expand=True)
                 frame_ms = round(frame.duration * frame.time_base * 1_000) if frame.duration and frame.time_base else 0
@@ -159,17 +194,65 @@ def _over(channel, level):
     return channel.point(lambda v: 255 if v >= level else 0)
 
 
+def _near(mask, reach):
+    """Grow a black and white mask. Much faster than MaxFilter, with the same result."""
+    from PIL import ImageFilter
+    return _over(mask.filter(ImageFilter.BoxBlur(reach)), 1)
+
+
+def _min_glow_saturation(hue):
+    return LED_PALE_GLOW_SATURATION if hue * 360 // 256 in LED_PALE_GLOW_HUES else LED_GLOW_SATURATION
+
+
 def _led_pixels(image):
-    from PIL import Image, ImageChops, ImageFilter
-    _, sat, value = image.convert("HSV").split()
+    from PIL import Image, ImageChops
+    hue, sat, value = image.convert("HSV").split()
     cores = _over(value, LED_CORE_LEVEL)
-    glow = ImageChops.multiply(cores.filter(ImageFilter.MaxFilter(LED_GLOW_PX)),
-                               ImageChops.multiply(_over(sat, LED_GLOW_SATURATION), _over(value, LED_GLOW_LEVEL)))
+    colored = _over(ImageChops.subtract(sat, hue.point(_min_glow_saturation)), 1)
+    glow = ImageChops.multiply(_near(cores, LED_GLOW_REACH_PX),
+                               ImageChops.multiply(colored, _over(value, LED_GLOW_LEVEL)))
     # A center with no colored glow around it is a white LED.
-    white = ImageChops.subtract(cores, glow.filter(ImageFilter.MaxFilter(LED_WHITE_CLEARANCE_PX)))
+    white = ImageChops.subtract(cores, _near(glow, LED_WHITE_CLEARANCE_PX))
     leds = Image.new("RGB", image.size)
-    leds.paste(image, mask=ImageChops.lighter(glow, white))
+    leds.paste(image, mask=glow)
+    leds.paste("white", mask=white)
     return leds
+
+
+def _led_color(color):
+    """The color as an LED shows it: full brightness, without the white that the camera adds."""
+    hue, sat, _ = rgb_to_hsv(*_channels(color))
+    return _hex(hsv_to_rgb(hue, max(sat, LED_MIN_SATURATION) if sat >= .18 else 0, 1))
+
+
+def _channels(color):
+    return [int(color[k:k + 2], 16) / 255 for k in (1, 3, 5)]
+
+
+def _hex(channels):
+    return "#" + "".join(f"{round(c * 255):02X}" for c in channels)
+
+
+def _oklab(color):
+    r, g, b = (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4 for c in _channels(color))
+    l, m, s = ((.4122 * r + .5363 * g + .0515 * b) ** (1 / 3), (.2119 * r + .6807 * g + .1074 * b) ** (1 / 3),
+               (.0883 * r + .2817 * g + .6300 * b) ** (1 / 3))
+    return (.2105 * l + .7936 * m - .0041 * s, 1.9780 * l - 2.4286 * m + .4506 * s,
+            .0259 * l + .7828 * m - .8087 * s)
+
+
+def _distinct(ranked):
+    """Join (share, color) pairs that look the same, strongest first, and drop traces of color."""
+    found = []
+    for share, color in sorted(ranked, reverse=True):
+        lab = _oklab(color)
+        same = next((entry for entry in found if dist(entry[2], lab) < SAME_COLOR_DISTANCE), None)
+        if same:
+            same[0] += share
+        else:
+            found.append([share, color, lab])
+    found.sort(reverse=True)
+    return [color for share, color, _ in found if share >= MIN_COLOR_SHARE][:SUGGESTED_COLORS] or [found[0][1]]
 
 
 def _tones(image, threshold):
@@ -204,28 +287,44 @@ def _summarize(image, threshold):
 
 
 def analyze(media, camera=False):
+    """Find the colors over time. A camera clip shows LEDs; another video can also be a screen recording."""
     try:
-        from PIL import Image, UnidentifiedImageError
+        from PIL import Image
     except ImportError as err:
         raise AnalysisUnavailable("Media analysis requires Pillow. See the app README.") from err
 
     signature = media.read(12)
     media.seek(0)
-    gif = signature[:6] in (b"GIF87a", b"GIF89a")
-    # Browsers record camera video as WebM (a Matroska file) or MP4.
-    webm = signature[:4] == b"\x1a\x45\xdf\xa3"
-    if not gif and not webm and signature[4:8] not in (b"ftyp", b"moov", b"mdat", b"wide", b"free"):
-        raise ValueError("Choose an animated GIF, MP4, MOV, or WebM file.")
-    if gif:
-        frames = _gif_frames(media, Image)
-    elif camera:
-        frames = _video_frames(media, "matroska" if webm else "mov", CAMERA_FRAME_PX, CAMERA_FRAME_MS)
+    deadline = time.monotonic() + MAX_ANALYSIS_SECONDS
+    if signature[:6] in (b"GIF87a", b"GIF89a"):
+        timeline = _read_colors(_gif_frames(media, Image), .07, deadline)
     else:
-        frames = _video_frames(media, "matroska" if webm else "mov")
+        # Browsers record camera video as WebM (a Matroska file) or MP4.
+        webm = signature[:4] == b"\x1a\x45\xdf\xa3"
+        if not webm and signature[4:8] not in (b"ftyp", b"moov", b"mdat", b"wide", b"free"):
+            raise ValueError("Choose an animated GIF, MP4, MOV, or WebM file.")
+        container = "matroska" if webm else "mov"
+        timeline = _read_colors(_video_frames(media, container, LED_FRAME_PX), .31, deadline,
+                                coverage=(0, 1) if camera else LED_COVERAGE)
+        if not timeline and not camera:
+            media.seek(0)
+            timeline = _read_colors(_video_frames(media, container, FRAME_PX), .31, deadline)
+    if not timeline:
+        raise ValueError("No lit colors found. Use the original GIF or a video that fills the frame with the net.")
+    return validate_timeline(timeline)
+
+
+def _read_colors(frames, threshold, deadline, coverage=None):
+    """Returns the timeline, or None if no frame has a lit color.
+
+    With `coverage`, read only the LEDs, and return None if they fill less or more of the video than that.
+    """
+    from PIL import Image, UnidentifiedImageError
     buckets = {}
     palette = {}
-    deadline = time.monotonic() + 30
     duration = 0
+    leds = coverage is not None
+    covered = pixels = 0
     try:
         for index, (start, end, image) in enumerate(frames):
             if end > MAX_DURATION_MS:
@@ -233,17 +332,21 @@ def analyze(media, camera=False):
             if index >= MAX_FRAMES or time.monotonic() > deadline:
                 raise ValueError("This clip takes too long to analyze. Use a shorter or smaller clip.")
             duration = end
-            colors, hues = _summarize(_led_pixels(image) if camera else image, .07 if gif else .31)
+            if leds:
+                image = _led_pixels(image)
+                pixels += image.width * image.height
+                covered += image.width * image.height - image.convert("L").histogram()[0]
+            colors, hues = _summarize(image, threshold)
             weight = sum(tone[0] for tone in hues.values())
             for key, (strength, _, color) in hues.items():
                 # Rank by the color's strongest appearance, rather than total time,
-                # so a short accent can appear in the clip palette. A camera clip also
-                # catches stray light, so there the total time decides.
+                # so a short accent can appear in the clip palette. A video of real lights
+                # also catches stray light, so there the total time decides.
                 peak = strength / weight
                 rank, best, prior = palette.get(key, (0, 0, BLACK))
                 if peak > best:
                     best, prior = peak, color
-                palette[key] = (rank + strength if camera else best), best, prior
+                palette[key] = (rank + strength if leds else best), best, prior
             for at in range(start // CUE_MS * CUE_MS, end, CUE_MS):
                 overlap = min(at + CUE_MS, end) - max(at, start)
                 if overlap > buckets.get(at, (0, []))[0]:
@@ -253,11 +356,14 @@ def analyze(media, camera=False):
     finally:
         frames.close()
 
-    if not buckets or not palette:
-        raise ValueError("No lit colors found. Use the original GIF or a video that fills the frame with the net.")
+    if not palette or leds and not coverage[0] <= covered / pixels <= coverage[1]:
+        return None
+    shown = _led_color if leds else str
     cues = []
     for at, (_, colors) in sorted(buckets.items()):
+        colors = [color if color == BLACK else shown(color) for color in colors]
         if not cues or cues[-1]["colors"] != colors:
             cues.append({"at_ms": at, "colors": colors})
-    return validate_timeline({"duration_ms": duration, "cues": cues,
-                              "palette": [color for *_, color in sorted(palette.values(), reverse=True)[:MAX_PALETTE]]})
+    total = sum(rank for rank, *_ in palette.values()) if leds else 1
+    return {"duration_ms": duration, "cues": cues,
+            "palette": _distinct((rank / total, shown(color)) for rank, _, color in palette.values())}

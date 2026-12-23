@@ -9,7 +9,6 @@ import { colorPicker } from "./colors.js";
 const CAPTURE_SECONDS = 20;
 const CAPTURE_START_DELAY_MS = 1500;
 const CAPTURE_TYPES = ["video/mp4", "video/webm;codecs=vp9", "video/webm"];
-const AUTO_COLORS = 6; // the automatic analysis suggests up to this many; you can add more in the review
 const camera = { stream: null, recorder: null, timer: null, draft: null, bulk: null, review: null, cancelled: false };
 
 function cameraStatus(text, error = false) {
@@ -333,7 +332,7 @@ async function runBulkCapture() {
 
 // The review starts with the automatic colors; the user can remove, change, or pick colors.
 // With no colors left, the automatic colors are used. The LAN playback timeline stays as recorded.
-const autoColors = (r) => r.timeline.palette.slice(0, AUTO_COLORS);
+const autoColors = (r) => [...r.timeline.palette];
 const captureColors = (r) => r.colors.length ? r.colors : autoColors(r);
 
 function showCaptureReview(results, startText, choose) {

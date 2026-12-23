@@ -202,6 +202,10 @@ systemctl --user restart govee-app.service
 - **From photo**: in a scene's editor, choose or drop a photo of the lead light while the scene
   plays. The page finds up to 6 main colors, skips dark and dull areas, and sets each color to full
   brightness. Change the colors if necessary, then select **Save**. The photo stays in the browser.
+- **Use these colors**: if the same scene is already in a playlist with different colors, its
+  editor shows those colors and the name of the group. Select **Use these colors** to copy them, then
+  select **Save**. The other playlist does not change. Only the colors are copied, not the video
+  timeline, scene length, or follower choices.
 - While a show plays, the app prevents sleep: `caffeinate -i` on macOS, and a `systemd-inhibit`
   sleep lock on Linux. If neither is available, the app logs a warning and the show continues.
   To turn this off, stop the app, set `"prevent_sleep_while_active": false` in `config.json`,
@@ -270,8 +274,14 @@ To turn off LAN effects and timeline playback, set `LAN_ANIMATION_ENABLED = Fals
 
 In a playlist row, select **Edit**, open **Video timeline**, and select **From GIF or video**. Choose an original GIF or a recording
 of one full loop (MP4 or MOV, up to 60 seconds and 64 MiB). For a recording, keep the net
-large in the frame and avoid other lights. Pillow and PyAV analyze the frames on the Mac.
-The app discards the media after analysis. Only the colors and timing are saved.
+large in the frame and avoid other lights. Pillow and PyAV analyze the frames on the computer that
+runs the app. The app discards the media after analysis. Only the colors and timing are saved.
+
+After the analysis, **Colors in this clip** shows up to 6 main colors. Your scene colors do not
+change unless you select **Use as scene colors**. The app joins colors that look almost the same and
+drops colors that are less than 3% of the light. It also corrects the colors of iPhone HDR video.
+If a video shows real lights, the app looks only at the LEDs, as it does for a camera capture (see
+below). For a GIF, a screen recording, or a very dim video, it uses the full picture.
 
 To use a camera instead, select **Edit → Video timeline → From camera**. Choose the camera (a Mac camera, or
 an iPhone through Continuity Camera), point it at the lead light, and select **Play scene and
@@ -293,8 +303,9 @@ LAN** setting stays as it is. When the run ends, the show goes back to the item 
 If you use an iPhone through Continuity Camera, keep it locked and still; unlocking it pauses the video.
 
 For a camera capture, the app looks only at the LEDs: the fully bright LED centers and the colored
-glow next to them. It ignores the lit wall and floor. Other lights in the picture can still add
-colors, so check the review. The review starts with the automatic colors. Select a color's **×** to
+glow next to them. It ignores the lit wall and floor, and shows each color at full brightness.
+Other lights in the picture can still add colors, so check the review. The review starts with the
+automatic colors. Select a color's **×** to
 remove it, click a color to change it, or select **Clear** to remove all of them. To add a color,
 pause the video on a good frame, select **Pick colors**, and click the lights. A small box shows the
 color under the pointer. Each click adds a color, and you can add as many as you want. The app uses

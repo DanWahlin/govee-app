@@ -1,3 +1,4 @@
+import { labeledSwatches } from "./ui.js";
 import { data, editing, group } from "./state.js";
 import { analyzeClip } from "./api.js";
 import { timelineFollowers } from "./followers.js";
@@ -19,7 +20,7 @@ async function analyzeMotion(draft, file, buildEditor) {
   buildEditor();
   try {
     const result = await analyzeClip(file, controller.signal);
-    draft.timeline = result;
+    draft.timeline = draft.uploaded = result;
     draft.position = 0;
     draft.motionStatus = `${result.cues.length} color cues ready. Preview or edit them, then select Save.`;
   } catch (err) {
@@ -90,6 +91,15 @@ export function buildMotionEditor(editor, draft, buildEditor) {
     draft.previewStart = null;
     draft.motionStatus = "";
     buildEditor();
+  });
+  const found = panel.querySelector(".motion-found");
+  found.hidden = draft.uploaded !== timeline || String(timeline.palette) === String(draft.colors);
+  found.querySelector(".swatches").innerHTML = labeledSwatches(timeline.palette);
+  found.querySelector(".act-use-colors").addEventListener("click", () => {
+    draft.colors = [...timeline.palette];
+    draft.motionStatus = "The scene now uses the clip's colors. Change them if you want, then select Save.";
+    buildEditor();
+    document.querySelector(".motion-editor .act-motion").focus();
   });
   const colors = panel.querySelector(".motion-colors");
   let cue;

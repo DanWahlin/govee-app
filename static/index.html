@@ -297,6 +297,7 @@
           </div>
         </div>
         <div class="editor-colors"></div>
+        <div class="saved-colors"></div>
         <h3>Playback</h3>
         <label class="follower-scene item-length">
           <span class="label">Scene length</span>
@@ -315,6 +316,11 @@
           </div>
           <p class="motion-status muted small" role="status" hidden></p>
           <div class="motion-content" hidden>
+            <div class="motion-found color-offer" hidden>
+              <span>Colors in this clip</span>
+              <span class="swatches"></span>
+              <button type="button" class="btn btn-small act-use-colors">Use as scene colors</button>
+            </div>
             <div class="motion-scrub">
               <button type="button" class="btn btn-small btn-quiet act-preview">Preview</button>
               <input type="range" class="motion-position" min="0" value="0" step="1" aria-label="Timeline position">

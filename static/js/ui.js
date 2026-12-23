@@ -27,6 +27,8 @@ export function fmt(seconds) {
 export const fmtLength = (s) => (s % 3600 === 0 ? `${s / 3600}h` : s % 60 === 0 ? `${s / 60}m` : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`);
 export const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 export const swatches = (colors) => colors.map((c) => `<span class="swatch" style="background:${c};color:${c}"></span>`).join("");
+export const labeledSwatches = (colors) => colors.map((c) =>
+  `<span class="swatch" role="img" aria-label="${c}" title="${c}" style="background:${c}"></span>`).join("");
 export const sceneKey = (s) => `${s.kind}:${JSON.stringify(s.value)}`;
 
 export function showNotice(text, isError) {
