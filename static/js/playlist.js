@@ -1,7 +1,6 @@
 import { $, feedback, fmtLength, swatches, sceneKey, sceneOptions, togglePanel } from "./ui.js";
 import { data, selectedId, group } from "./state.js";
 import { command, savePlaylist, busy, scenesFor } from "./api.js";
-import { moveScene } from "./playlist-actions.js";
 import { openEditor } from "./scene-editor.js";
 
 let playlistKey = "";
@@ -109,6 +108,15 @@ function markCurrentScene(g) {
   previous?.removeAttribute("aria-current");
   current?.classList.add("current");
   current?.setAttribute("aria-current", "true");
+}
+
+async function moveScene(from, to) {
+  const g = group();
+  if (from === to || to < 0 || to >= g.playlist.length) return false;
+  const item = g.playlist[from];
+  if (!await savePlaylist({ op: "move", id: item.id, to }) || selectedId !== g.id) return false;
+  feedback(`${item.name} moved to ${to + 1} of ${g.playlist.length}.`);
+  return true;
 }
 
 function startRowDrag(e, row, from) {

@@ -193,6 +193,52 @@ class DashboardTests(unittest.TestCase):
         expect(self.page.locator(".color-offer:visible")).to_have_count(0)
         expect(self.page.locator(".motion-state")).to_have_text("· None")
 
+    def test_colors_can_be_copied_from_any_playlist_item(self):
+        from playwright.sync_api import expect
+
+        self.enterContext(patch.object(self.hub.api, "diy_scenes",
+                                       return_value={"Color sweep": 1, "Winter glow": 2, "Trees <i>": 99}))
+        self.hub.scene_cache.clear()
+        self.hub.update_group(self.show.id, {"followers": [PERMANENT]})
+        other = self.hub.create_group({"name": "Front <b>", "leader": ICICLES, "followers": []})
+        self.addCleanup(self.hub.shows[other].close)
+        self.hub.update_group(other, {"playlist": [dict(sample_playlist()[1], value=99,
+                                                        colors=["#123456", "#ABCDEF"])]})
+        source = json.dumps(self.hub.shows[other].cfg["playlist"])
+        self.page.reload()
+        self.page.locator(".act-edit").first.click()
+        editor = self.page.get_by_role("dialog", name="Color sweep")
+        copy = editor.get_by_role("button", name="Copy from…")
+        panel = editor.locator("#color-sources")
+        expect(panel).to_be_hidden()
+        copy.click()
+        expect(panel.locator("h4")).to_have_text([self.show.cfg["name"], "Front <b>"])
+        expect(panel.get_by_role("button")).to_have_text(["Winter glow", "Trees <i>"])
+        copy.click()
+        expect(panel).to_be_hidden()
+
+        editor.locator(".photo-input").set_input_files(
+            {"name": "lights.svg", "mimeType": "image/svg+xml",
+             "buffer": b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><path fill="red" d="M0 0h64v64H0z"/></svg>'})
+        expect(editor.locator(".photo-preview")).to_be_visible()
+        copy.click()
+        panel.get_by_role("button", name="Copy colors from Trees <i> in Front <b>").click()
+        expect(panel).to_be_hidden()
+        expect(editor.locator(".photo-preview")).to_be_hidden()
+        expect(editor.locator(".editor-colors input").first).to_be_focused()
+        editor.locator(".editor-colors input").first.fill("#ffffff")
+        editor.locator(".act-save").click()
+        expect(editor).to_be_hidden()
+        self.assertEqual(self.show.cfg["playlist"][0]["colors"], ["#FFFFFF", "#ABCDEF"])
+        self.assertEqual(json.dumps(self.hub.shows[other].cfg["playlist"]), source)
+
+        self.hub.update_group(other, {"playlist": []})
+        self.hub.update_group(self.show.id, {"playlist": [sample_playlist()[0]]})
+        self.page.reload()
+        self.page.locator(".act-edit").click()
+        expect(editor).to_be_visible()
+        expect(copy).to_be_hidden()
+
     def test_cancel_in_picker_or_new_scene_dialog_does_not_write_playlist(self):
         from playwright.sync_api import expect
 
@@ -283,7 +329,7 @@ class DashboardTests(unittest.TestCase):
         expect(edits.first).to_be_focused()
         self.assertEqual(self.show.cfg["playlist"][0]["colors"][-1], "#FFFFFF")
 
-    def test_dialog_scroll_and_reorder_keep_the_scene_and_actions_in_view(self):
+    def test_dialog_scroll_keeps_the_scene_and_actions_in_view(self):
         from playwright.sync_api import expect
 
         self.page.set_viewport_size({"width": 320, "height": 560})
@@ -291,16 +337,15 @@ class DashboardTests(unittest.TestCase):
         editor = self.page.get_by_role("dialog", name="Color sweep")
         editor.locator(".act-add-color").click()
         editor.locator(".motion-summary").click()
-        editor.locator(".act-down").click()
-        expect(editor.locator("#item-info")).to_contain_text("2 of 2")
+        editor.locator(".act-remove").scroll_into_view_if_needed()
         expect(editor.locator(".editor-colors input")).to_have_count(4)
         expect(editor.locator("#editor-title")).to_be_in_viewport(ratio=1)
         expect(editor.locator(".act-save")).to_be_in_viewport(ratio=1)
         expect(editor.locator(".act-cancel")).to_be_in_viewport(ratio=1)
         self.page.once("dialog", lambda dialog: dialog.accept())
         editor.locator(".editor-close").click()
-        expect(self.page.locator(".act-edit").last).to_be_focused()
-        self.assertEqual(len(self.show.cfg["playlist"][1]["colors"]), 3)
+        expect(self.page.locator(".act-edit").first).to_be_focused()
+        self.assertEqual(len(self.show.cfg["playlist"][0]["colors"]), 3)
 
     def test_drag_saves_order_and_keyboard_can_move_the_scene_back(self):
         from playwright.sync_api import expect

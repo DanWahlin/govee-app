@@ -105,15 +105,15 @@ network as the lights. A systemd user service starts the app when the computer s
 even if nobody logs in, and starts it again if it stops with an error. These steps were
 tested on Omarchy (Arch Linux) with Python 3.13.
 
-1. Install Python 3.12 or later and Git. Then put the app in `~/projects/govee-app`.
-   The service template uses this folder.
+1. Install Git and [uv](https://docs.astral.sh/uv/), which also installs Python if necessary.
+   Then put the app in `~/projects/govee-app`. The service template uses this folder.
 
    ```bash
    mkdir -p ~/projects && cd ~/projects
    git clone https://github.com/DanWahlin/govee-app.git
    cd govee-app
-   python3 -m venv .venv
-   .venv/bin/python -m pip install -r requirements-animation.txt
+   uv venv --python 3.13
+   uv pip install -r requirements-animation.txt
    ```
 
 2. Put the API key in a separate file for the service. The service sets `HOME` to
@@ -168,7 +168,7 @@ To update the app, wait until no show plays. Then run:
 ```bash
 cd ~/projects/govee-app
 git pull --ff-only
-.venv/bin/python -m pip install -r requirements-animation.txt
+uv pip install -r requirements-animation.txt
 systemctl --user restart govee-app.service
 ```
 
@@ -190,7 +190,7 @@ systemctl --user restart govee-app.service
   tries again after 10, 30, 60, and 120 seconds, and then every 5 minutes.
 - Drag the six-dot handle on the left of a playlist row to move the scene. Drop it to
   save the new order, or press **Esc** to cancel. You can also focus the handle and use
-  the **Up** and **Down** arrow keys, or use **Move** in the scene dialog.
+  the **Up** and **Down** arrow keys.
 - Select the pencil icon (**Edit**) next to Play to open the scene dialog. Scroll inside it to change colors, playback,
   follower lights, or the video timeline. **Save** and **Cancel** stay at the bottom.
   Select **Save** to apply your edits. If you select **Cancel**, use the close button,
@@ -202,6 +202,8 @@ systemctl --user restart govee-app.service
 - **From photo**: in a scene's editor, choose or drop a photo of the lead light while the scene
   plays. The page finds up to 6 main colors, skips dark and dull areas, and sets each color to full
   brightness. Change the colors if necessary, then select **Save**. The photo stays in the browser.
+- **Copy from…**: in a scene's editor, select a playlist item from any group to copy its colors.
+  Change them if necessary, then select **Save**. The other playlist item does not change.
 - **Use these colors**: if the same scene is already in a playlist with different colors, its
   editor shows those colors and the name of the group. Select **Use these colors** to copy them, then
   select **Save**. The other playlist does not change. To copy its recorded colors also, open

@@ -305,6 +305,7 @@ button:disabled, select:disabled, .switch:disabled { opacity: .5; cursor: defaul
   .select { font-size: 16px; }
 }
 @media (max-width: 540px) {
+  .color-actions h3 { flex-basis: 100%; }
   #add-panel { justify-content: flex-end; }
   #add-scene { flex-basis: 100%; }
   .head-actions { gap: 4px; }
@@ -326,7 +327,6 @@ button:disabled, select:disabled, .switch:disabled { opacity: .5; cursor: defaul
 @media (max-width: 360px) {
   .controls { gap: 3px; }
   #btn-main svg { display: none; }
-  .color-actions h3 { flex-basis: 100%; }
   .item-length { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .item-length .select { width: 100%; }
   .row-main { gap: 3px; }

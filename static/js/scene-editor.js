@@ -1,11 +1,10 @@
-import { $, editorDialog, feedback, flashError, fmtLength, lengthOptions } from "./ui.js";
+import { $, editorDialog, feedback, flashError, fmtLength, lengthOptions, togglePanel } from "./ui.js";
 import { editing, connected, group, setEditing } from "./state.js";
 import { savePlaylist } from "./api.js";
-import { moveScene } from "./playlist-actions.js";
 import { buildFollowerScenes, updateFollowerDefault } from "./followers.js";
 import { drawColorChips, loadImage, extractColors } from "./colors.js";
 import { buildMotionEditor } from "./timeline.js";
-import { drawOffers, sceneOffers } from "./reuse.js";
+import { colorSources, drawColorSources, drawOffers, sceneOffers } from "./reuse.js";
 
 function sceneEdits(draft) {
   return {
@@ -53,8 +52,6 @@ export function updateEditor(g) {
   }
   $("#item-info").textContent = adding ? "New scene · Not yet in the playlist"
     : `${item.kind === "diy" ? "DIY" : "Govee"} scene · ${index + 1} of ${g.playlist.length}`;
-  $(".act-up").disabled = index === 0;
-  $(".act-down").disabled = index === g.playlist.length - 1;
   const length = fields.querySelector(".item-length select");
   const label = `Group default (${fmtLength(g.step_seconds)})`;
   if (length.options[0].text !== label) length.options[0].text = label;
@@ -70,15 +67,17 @@ export function buildEditor() {
   $(".editor-body").replaceChildren(editor);
   const colorsEl = editor.querySelector(".editor-colors");
   const addBtn = editor.querySelector(".act-add-color");
+  const useColors = (colors) => {
+    draft.colors = colors;
+    if (draft.photo) URL.revokeObjectURL(draft.photo.url);
+    draft.photo = null;
+    buildEditor();
+    $(".editor-colors input").focus();
+    feedback("Colors copied. Select Save to keep them.");
+  };
   const drawSaved = () => drawOffers(editor.querySelector(".saved-colors"),
     sceneOffers(draft.item, "colors", draft.colors), "Use these colors",
-    (colors, groups) => ({ label: `Colors in ${groups}`, colors }),
-    (colors) => {
-      draft.colors = colors;
-      buildEditor();
-      $(".editor-colors input").focus();
-      feedback("Colors copied. Select Save to keep them.");
-    });
+    (colors, groups) => ({ label: `Colors in ${groups}`, colors }), useColors);
   const draw = () => {
     drawColorChips(colorsEl, draft.colors, draw, drawSaved, true);
     drawSaved();
@@ -90,6 +89,13 @@ export function buildEditor() {
     }
   };
   draw();
+  const copyButton = editor.querySelector(".act-copy-colors");
+  copyButton.hidden = !colorSources(draft.item).length;
+  copyButton.addEventListener("click", () => {
+    const open = copyButton.getAttribute("aria-expanded") !== "true";
+    if (open) drawColorSources($("#color-sources"), draft.item, useColors);
+    togglePanel(copyButton, open);
+  });
   const lengthSelect = editor.querySelector(".item-length select");
   lengthSelect.innerHTML = `<option value="">Group default (${fmtLength(g.step_seconds)})</option>` + lengthOptions(draft.length);
   lengthSelect.value = draft.length ? String(draft.length) : "";
@@ -125,22 +131,6 @@ export function buildEditor() {
     updateEditor(g);
     return;
   }
-  const move = async (delta) => {
-    const i = draft.index;
-    const j = i + delta;
-    if (await moveScene(i, j) && editing === draft) {
-      draft.index = j;
-      draft.revision = group().revision;
-      updateEditor(group());
-      const button = delta < 0 ? up : down;
-      const fallback = delta < 0 ? down : up;
-      (button.disabled ? fallback : button).focus({ preventScroll: true });
-    }
-  };
-  const up = editor.querySelector(".act-up");
-  const down = editor.querySelector(".act-down");
-  up.addEventListener("click", () => move(-1));
-  down.addEventListener("click", () => move(1));
   editor.querySelector(".act-remove").addEventListener("click", async () => {
     if (!confirm(`Remove "${draft.name}" from the playlist?${hasUnsavedEdits() ? " Unsaved edits will be lost." : ""}`)) return;
     if (await savePlaylist({ op: "remove", id: draft.item.id }) && editing === draft) {

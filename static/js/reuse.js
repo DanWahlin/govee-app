@@ -1,4 +1,4 @@
-import { escapeHtml, labeledSwatches, sceneKey } from "./ui.js";
+import { escapeHtml, labeledSwatches, sceneKey, swatches } from "./ui.js";
 import { data } from "./state.js";
 
 // The different values of `field` that this scene has in all playlists, without the current value.
@@ -26,5 +26,25 @@ export function drawOffers(container, offers, action, describe, use) {
       <button type="button" class="btn btn-small" aria-label="${escapeHtml(`${action} from ${groups}`)}">${action}</button>`;
     row.querySelector("button").addEventListener("click", () => use(structuredClone(value)));
     return row;
+  }));
+}
+
+// The groups that have playlist items other than `item`.
+export const colorSources = (item) => data.groups
+  .map((g) => ({ name: g.name, items: g.playlist.filter((other) => other.id !== item.id && other.colors.length) }))
+  .filter((g) => g.items.length);
+
+export function drawColorSources(container, item, use) {
+  container.replaceChildren(...colorSources(item).flatMap((g) => {
+    const heading = document.createElement("h4");
+    heading.textContent = g.name;
+    return [heading, ...g.items.map((other) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("aria-label", `Copy colors from ${other.name} in ${g.name}`);
+      button.innerHTML = `<span>${escapeHtml(other.name)}</span><span class="swatches">${swatches(other.colors)}</span>`;
+      button.addEventListener("click", () => use([...other.colors]));
+      return button;
+    })];
   }));
 }

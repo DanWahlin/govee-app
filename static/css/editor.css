@@ -35,10 +35,8 @@ input[type=color]::-webkit-color-swatch { border: 1px solid var(--swatch-ring); 
   width: 44px; height: 44px; border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0; font-size: 19px;
 }
 .color-chip button:enabled:hover, .picked-remove:hover { color: var(--danger-text); }
-.item-actions { margin: 12px 0; gap: 2px; }
+.item-actions { margin: 12px 0; justify-content: flex-end; }
 .item-actions .btn { min-width: 44px; min-height: 44px; }
-.act-up, .act-down { font-size: 18px; }
-.act-remove { margin-left: auto; }
 .editor-actions {
   flex: none; border-top: 1px solid var(--line); padding: 12px var(--editor-padding); justify-content: flex-end;
 }
@@ -54,6 +52,21 @@ input[type=color]::-webkit-color-swatch { border: 1px solid var(--swatch-ring); 
 .item-length { margin-top: 8px; }
 .item-length .label { margin: 0; font-weight: 400; }
 .own-scene :is(.icicle-led, .seg, .solid) { opacity: 0.35; }
+
+/* Colors from another playlist item */
+#color-sources {
+  max-height: 260px; overflow-y: auto; margin-bottom: 12px; padding: 4px;
+  border-radius: 9px; background: var(--card-2); border: 1px solid var(--line-2);
+}
+#color-sources h4 { margin: 8px 8px 2px; font-size: 12px; font-weight: 500; color: var(--muted); }
+#color-sources button {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 44px;
+  padding: 6px 8px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 14px;
+  text-align: left; cursor: pointer; overflow-wrap: anywhere;
+}
+#color-sources button:enabled:hover { background: var(--hover); }
+#color-sources button:focus-visible { outline-offset: -2px; }
+#color-sources .swatches { flex: none; max-width: 50%; }
 
 /* Colors from photo */
 .photo-preview {
