@@ -285,7 +285,7 @@ immediately. Know these points before you sign in:
 - The dashboard uses HTTP, so the password is not encrypted on your network. Sign in on a network
   that you trust, on the computer that runs the app, or through a VPN such as Tailscale.
 - The app saves the password as plain text in `~/.govee-app/govee-account.json`, or in
-  `~/.local/state/govee-app/` for the Linux service. This is outside the project folder, so git
+  `~/.local/state/govee-light-shows/` for the Linux service. This is outside the project folder, so git
   can't include it. Only the user account that runs the app can read the file. The app sends the
   password only to Govee and never shows it. To delete the file, select **Sign out of Govee**.
 - If you installed the Linux service before this feature, add the two `StateDirectory` lines from

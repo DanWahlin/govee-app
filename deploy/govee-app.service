@@ -24,8 +24,9 @@ PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=%h/projects/govee-app
-# The app saves the Govee sign-in in ~/.local/state/govee-app, outside the git repository.
-StateDirectory=govee-app
+# The app saves the Govee sign-in in ~/.local/state/govee-light-shows, outside the git repository.
+# Do not name it govee-app: systemd would link it to ~/.config/govee-app, which has the API key.
+StateDirectory=govee-light-shows
 StateDirectoryMode=0700
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 StandardOutput=journal
