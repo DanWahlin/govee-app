@@ -9,6 +9,7 @@ Usage:
 """
 import argparse
 import logging
+import os
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -19,6 +20,11 @@ from groups import Hub
 from server import make_handler
 
 log = logging.getLogger("shows")
+
+
+class Server(ThreadingHTTPServer):
+    # On Windows, address reuse lets a second copy of the app use the same port.
+    allow_reuse_address = os.name != "nt"
 
 
 def main():
@@ -32,7 +38,7 @@ def main():
     api = Govee(load_key())
     hub = Hub(args.config, api, Account())
     try:
-        with ThreadingHTTPServer((args.host, args.port), make_handler(hub)) as server:
+        with Server((args.host, args.port), make_handler(hub)) as server:
             log.info("Govee Light Shows running at http://127.0.0.1:%s", server.server_port)
             server.serve_forever()
     except KeyboardInterrupt:

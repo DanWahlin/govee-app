@@ -1,8 +1,11 @@
 import base64
 import io
 import json
+import os
 from copy import deepcopy
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -13,6 +16,7 @@ from unittest.mock import patch
 import av
 import account
 from account import Account, AccountError
+from app import Server
 from PIL import Image
 
 from animation import _distinct, analyze, cue_at, save_clip, validate_timeline
@@ -823,7 +827,15 @@ class SleepLockTests(unittest.TestCase):
         self.assertEqual(inhibit_command("linux", found)[:3],
                          ["systemd-inhibit", "--what=sleep:idle", "--mode=block"])
         self.assertIsNone(inhibit_command("linux", lambda name: None))
-        self.assertIsNone(inhibit_command("win32", found))
+        self.assertEqual(inhibit_command("win32", lambda name: None)[:2], [sys.executable, "-c"])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_windows_lock_stays_active_until_release(self):
+        lock = SleepInhibitor()
+        lock.hold(True)
+        self.addCleanup(lock.hold, False)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            lock.process.wait(2)
 
     def test_release_ends_the_lock_process(self):
         lock = SleepInhibitor(lambda: [sys.executable, "-c", "import sys; sys.stdin.read()"])
@@ -888,6 +900,28 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(scan()[0], {ICICLES, PERMANENT})
             online.remove(PERMANENT)
             self.assertAlmostEqual(scan()[1], 6, delta=0.21)
+
+
+    def test_scan_uses_each_adapter_and_leaves_from_the_reply_port(self):
+        with patch("follower_lan.socket.socket") as factory, \
+                patch("follower_lan._scan_adapters", return_value=["10.0.0.1", "10.0.0.2"]):
+            lan = FollowerLan()
+            replies = factory.return_value.__enter__.return_value
+            replies.recvfrom.return_value = (
+                json.dumps({"msg": {"data": {"device": ICICLES}}}).encode(), ("mock", 4001))
+            replies.sendto.side_effect = [OSError("no route"), None]
+            self.assertEqual(lan.discover([ICICLES]), ({ICICLES}, None))
+            self.assertEqual(replies.sendto.call_count, 2)
+            lan.sender.sendto.assert_not_called()
+            replies.sendto.side_effect = OSError("no route")
+            self.assertEqual(lan.discover([ICICLES]), (set(), "LAN discovery failed: no route"))
+
+
+class ServerTests(unittest.TestCase):
+    def test_second_copy_cannot_use_the_same_port(self):
+        with Server(("127.0.0.1", 0), BaseHTTPRequestHandler) as first:
+            with self.assertRaises(OSError):
+                Server(first.server_address, BaseHTTPRequestHandler)
 
 
 class GoveeAccount:
@@ -982,18 +1016,18 @@ class LightDetailTests(unittest.TestCase):
         self.assertFalse(self.account.signed_in)
         self.assertTrue(hub.sign_in(*login, "1234"))
         self.assertEqual(hub.device(PERMANENT)["segments"], 18)
-        self.assertEqual(self.account.path.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(self.account.path.parent.stat().st_mode & 0o777, 0o700)
+        if os.name != "nt":  # Windows uses access lists, not mode bits
+            self.assertEqual(self.account.path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.account.path.parent.stat().st_mode & 0o777, 0o700)
         clients = {headers["clientId"] for _, body, headers in self.server.requests if body}
         self.assertEqual(len(clients), 1)
         hub.sign_out()
         self.assertFalse(self.account.path.exists())
         self.assertEqual(hub.device(PERMANENT)["segments"], 18)
 
-    def test_sign_in_reports_a_folder_that_is_read_only(self):
+    def test_sign_in_reports_a_folder_that_it_cannot_use(self):
         hub, _ = self.hub()
-        self.folder.chmod(0o500)
-        self.addCleanup(self.folder.chmod, 0o700)
+        self.account.path.parent.touch()  # a file in place of the folder fails on every system
         with self.assertRaisesRegex(AccountError, "can't save the sign-in"):
             hub.sign_in("dan@example.com", "secret-password", "")
         self.assertFalse(self.account.signed_in)

@@ -6,6 +6,15 @@ import sys
 
 log = logging.getLogger("shows")
 
+# ES_CONTINUOUS | ES_SYSTEM_REQUIRED keeps Windows awake until this process ends.
+WINDOWS_LOCK = """
+import ctypes, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+if not ctypes.windll.kernel32.SetThreadExecutionState(0x80000001):
+    sys.exit(1)
+sys.stdin.read()
+"""
+
 
 def inhibit_command(platform=sys.platform, which=shutil.which):
     """Return a command that blocks sleep until its standard input closes, or None."""
@@ -15,6 +24,8 @@ def inhibit_command(platform=sys.platform, which=shutil.which):
         # cat exits when the app closes its standard input, so no child process stays behind.
         return ["systemd-inhibit", "--what=sleep:idle", "--mode=block", "--who=Govee Light Shows",
                 "--why=A light show is playing", "cat"]
+    if platform == "win32":
+        return [sys.executable, "-c", WINDOWS_LOCK]
     return None
 
 

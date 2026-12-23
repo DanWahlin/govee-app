@@ -115,7 +115,7 @@ def make_handler(hub):
                         break
                     self.wfile.write(chunk)
                     remaining -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
+            except ConnectionError:
                 pass  # the browser stopped loading the video
 
         def do_POST(self):
@@ -241,7 +241,7 @@ def make_handler(hub):
                                 shutil.copyfileobj(media, out)
                         result["video"] = f"/captures/{target.name}"
                     return self.send_json(result)
-            except (BrokenPipeError, ConnectionResetError):
+            except ConnectionError:
                 log.info("The client closed the clip analysis request")
             except TimeoutError:
                 return self.send_json({"error": "The clip upload timed out."}, HTTPStatus.REQUEST_TIMEOUT)

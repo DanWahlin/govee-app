@@ -3,6 +3,7 @@ import base64
 from functools import reduce
 import json
 import socket
+import sys
 import threading
 import time
 
@@ -48,13 +49,32 @@ def _block_packet(rgb, mask):
     return _message("ptReal", {"command": [base64.b64encode(data).decode()]})
 
 
+def _scan_adapters():
+    """Return the address of each network adapter that must send a scan. 0.0.0.0 is the system's choice."""
+    if sys.platform != "win32":
+        return ["0.0.0.0"]
+    # Windows can choose an adapter that has no connection.
+    return [info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET, socket.SOCK_DGRAM)]
+
+
+def _send_scan(sock, adapters):
+    failed = []
+    for adapter in adapters:
+        try:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(adapter))
+            sock.sendto(_message("scan", {"account_topic": "reserve"}), SCAN_ADDRESS)
+        except OSError as err:
+            failed.append(err)
+    if len(failed) == len(adapters):
+        raise failed[0] if failed else OSError("This computer has no network adapter.")
+
+
 class FollowerLan:
     def __init__(self):
         self.lock = threading.Lock()
         self.addresses = {}
         self.missing = set()
         self.sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
 
     def _scan(self, wanted, cancel=None):
         found = {}
@@ -62,8 +82,10 @@ class FollowerLan:
             replies.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             if hasattr(socket, "SO_REUSEPORT"):
                 replies.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            replies.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
             replies.bind(("", REPLY_PORT))
             replies.settimeout(0.2)
+            adapters = _scan_adapters()
             started = time.monotonic()
             next_scan = 0
             while not (wanted and wanted <= found.keys()):
@@ -73,7 +95,8 @@ class FollowerLan:
                 if cancel and cancel.is_set():
                     break
                 if time.monotonic() >= next_scan:
-                    self.sender.sendto(_message("scan", {"account_topic": "reserve"}), SCAN_ADDRESS)
+                    # Windows Firewall accepts the answers only if the scan leaves from the reply port.
+                    _send_scan(replies, adapters)
                     next_scan = time.monotonic() + SCAN_REPEAT_SECONDS
                 try:
                     packet, (ip, _) = replies.recvfrom(4096)

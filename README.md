@@ -99,6 +99,40 @@ start command. On a phone on the same network, open `http://<mac-local-ip>:8787`
 Replace `<mac-local-ip>` with the Mac's local IP address. To record with the phone camera, use
 [HTTPS](#optional-https-with-tailscale).
 
+## Quick start on Windows
+
+Tested on Windows 11 (ARM64) with Python 3.13. Follow the macOS steps with these differences:
+
+1. Install [Python](https://www.python.org/downloads/windows/) and
+   [Git](https://git-scm.com/install/windows). In PowerShell, use `python` in place of `python3`.
+2. Create the key file and add the `GOVEE_API_KEY` line to it. If the file is already there, the
+   first command shows an error and does not change it.
+
+   ```powershell
+   New-Item "$HOME\.env"
+   notepad "$HOME\.env"
+   ```
+
+3. Start the app:
+
+   ```powershell
+   git clone https://github.com/DanWahlin/govee-app.git
+   cd govee-app
+   python app.py
+   ```
+
+4. For [GIF, video, and camera setup](#gif-video-and-camera-setup), use these commands:
+
+   ```powershell
+   python -m venv .venv
+   .venv\Scripts\python -m pip install -r requirements-animation.txt
+   .venv\Scripts\python app.py
+   ```
+
+LAN effects do not need a change to Windows Firewall. If you use `--host 0.0.0.0` to open the app on
+a phone, Windows asks for permission; allow Python on your network. To start the app automatically,
+create a task in Windows Task Scheduler. This repository does not supply one.
+
 ## Run on Linux as a service
 
 You can run the app on an always-on Linux computer, for example a small PC on the same
@@ -229,8 +263,10 @@ name in a public log. To turn off HTTPS, run `tailscale serve --https=443 off`.
   select **Save**. The other playlist does not change. To copy its recorded colors also, open
   **Video timeline** and select **Use this timeline**. The followers do not play the copy until you
   select **Play on followers over LAN**. The scene length and follower choices are not copied.
-- While a show plays, the app prevents sleep: `caffeinate -i` on macOS, and a `systemd-inhibit`
-  sleep lock on Linux. If neither is available, the app logs a warning and the show continues.
+- While a show plays, the app prevents sleep: `caffeinate -i` on macOS, a `systemd-inhibit`
+  sleep lock on Linux, and a system request on Windows. A laptop can still sleep when you close
+  the lid or use battery power. If no sleep lock is available, the app logs a warning and the show
+  continues.
   To turn this off, stop the app, set `"prevent_sleep_while_active": false` in `config.json`,
   and start the app again.
 - Use the sun and moon switch in the top bar to change between light and dark themes. Each
@@ -277,7 +313,7 @@ sends about 10 frames a second, using the item's colors. When the item ends or t
 the app turns segment mode off so the light returns to normal control.
 
 For local area network (LAN) effects, enable **LAN Control** for the light in Govee Home
-and connect the Mac and the light to the same network.
+and connect the computer that runs the app and the light to the same network.
 If the app can't find the light, it uses fixed colors and reports why under **Activity**.
 Segment mode works on H706A permanent lights. On H80D1 icicles, it
 lights only the first 30 or so strands, so icicle lights get slower **block effects** instead:
@@ -398,8 +434,8 @@ or override the group setting in **Edit → Follower lights** on a playlist item
 To try output on real lights, enable **LAN Control** for each follower in Govee Home.
 Select **Play on followers over LAN** and **Save**. Then select the scene under **Now playing**
 or on its playlist row. The app sends the **Whole light** color with Govee's LAN API (UDP
-ports 4001-4003) at up to two changes per second. The Mac must be on the same network as the
-lights. Left, center, and right are for preview only in this version.
+ports 4001-4003) at up to two changes per second. The computer must be on the same network
+as the lights. Left, center, and right are for preview only in this version.
 A follower with a LAN effect or its own Govee scene ignores the timeline, from the item or
 the group setting. To play the timeline on that light, set it to **Fixed colors** in the item's
 **Follower lights**. The **Video timeline** heading shows whether the timeline plays and on
@@ -457,5 +493,6 @@ python3 -m venv .venv
 ```
 
 To use Playwright's Chromium instead of Chrome, run `.venv/bin/python -m playwright install chromium`
-and set `PLAYWRIGHT_CHANNEL=chromium` for the test command. GitHub Actions runs the tests
-and checks the browser modules on pushes and pull requests.
+and set `PLAYWRIGHT_CHANNEL=chromium` for the test command. On Windows, use `.venv\Scripts\python`;
+Microsoft Edge also works with `PLAYWRIGHT_CHANNEL=msedge`. GitHub Actions runs the tests
+on Linux, macOS, and Windows, and checks the browser modules, on pushes and pull requests.
