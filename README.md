@@ -96,7 +96,8 @@ saved captures. Do not expose the port to the internet.
 
 On a trusted home network, run `python3 app.py --host 0.0.0.0` instead of the default
 start command. On a phone on the same network, open `http://<mac-local-ip>:8787`.
-Replace `<mac-local-ip>` with the Mac's local IP address.
+Replace `<mac-local-ip>` with the Mac's local IP address. To record with the phone camera, use
+[HTTPS](#optional-https-with-tailscale).
 
 ## Run on Linux as a service
 
@@ -163,7 +164,18 @@ A user service does not need a desktop login.
 Browsers allow the camera only on `localhost` or HTTPS, so record camera
 captures from a browser on the Linux computer, or turn on HTTPS.
 
-**Optional: HTTPS with Tailscale.** If the computer and your phone are on the same
+To update the app, wait until no show plays. Then run:
+
+```bash
+cd ~/projects/govee-app
+git pull --ff-only
+uv pip install -r requirements-animation.txt
+systemctl --user restart govee-app.service
+```
+
+### Optional: HTTPS with Tailscale
+
+If the computer and your phone are on the same
 [Tailscale](https://tailscale.com/kb/1312/serve) network, Tailscale can supply a Let's Encrypt
 certificate and renew it. Turn on **HTTPS Certificates** on the **DNS** page of the Tailscale admin
 console, then run:
@@ -177,15 +189,6 @@ tailscale serve status                  # shows the https:// address
 Only devices on your Tailscale network can open this address. The `http://` address continues to
 work for other devices on your home network. The certificate puts the computer's full Tailscale
 name in a public log. To turn off HTTPS, run `tailscale serve --https=443 off`.
-
-To update the app, wait until no show plays. Then run:
-
-```bash
-cd ~/projects/govee-app
-git pull --ff-only
-uv pip install -r requirements-animation.txt
-systemctl --user restart govee-app.service
-```
 
 ## Features
 
@@ -245,8 +248,9 @@ python3 -m venv .venv
 .venv/bin/python app.py
 ```
 
-For camera capture, open the app on the Mac at <http://127.0.0.1:8787> and allow
-camera access when the browser asks. The optional packages are not required for
+For camera capture, open the app at <http://127.0.0.1:8787> on the computer that runs it, or at an
+[HTTPS address](#optional-https-with-tailscale) from another device. Allow camera access when the
+browser asks. The optional packages are not required for
 photo color selection or built-in LAN effects.
 
 ## Follower scenes
@@ -344,8 +348,8 @@ drops colors that are less than 3% of the light. It also corrects the colors of 
 If a video shows real lights, the app looks only at the LEDs, as it does for a camera capture (see
 below). For a GIF, a screen recording, or a very dim video, it uses the full picture.
 
-To use a camera instead, select **Edit → Video timeline → From camera**. Choose the camera (a Mac camera, or
-an iPhone through Continuity Camera), point it at the lead light, and select **Play scene and
+To use a camera instead, select **Edit → Video timeline → From camera**. Choose the camera (a computer
+or phone camera, or an iPhone through Continuity Camera), point it at the lead light, and select **Play scene and
 record 20 s**. The app plays that item, waits 1.5 seconds for the scene to start, records
 20 seconds, and analyzes the clip the same way. The browser asks for camera permission once. Choose the camera from the list on each capture.
 The app saves the clip to the `captures` folder and shows it with the old and new colors.
