@@ -204,8 +204,9 @@ systemctl --user restart govee-app.service
   brightness. Change the colors if necessary, then select **Save**. The photo stays in the browser.
 - **Use these colors**: if the same scene is already in a playlist with different colors, its
   editor shows those colors and the name of the group. Select **Use these colors** to copy them, then
-  select **Save**. The other playlist does not change. Only the colors are copied, not the video
-  timeline, scene length, or follower choices.
+  select **Save**. The other playlist does not change. To copy its recorded colors also, open
+  **Video timeline** and select **Use this timeline**. The followers do not play the copy until you
+  select **Play on followers over LAN**. The scene length and follower choices are not copied.
 - While a show plays, the app prevents sleep: `caffeinate -i` on macOS, and a `systemd-inhibit`
   sleep lock on Linux. If neither is available, the app logs a warning and the show continues.
   To turn this off, stop the app, set `"prevent_sleep_while_active": false` in `config.json`,

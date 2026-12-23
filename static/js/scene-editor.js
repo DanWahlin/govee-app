@@ -1,10 +1,11 @@
-import { $, editorDialog, escapeHtml, feedback, flashError, fmtLength, labeledSwatches, lengthOptions, sceneKey } from "./ui.js";
-import { data, editing, connected, group, setEditing } from "./state.js";
+import { $, editorDialog, feedback, flashError, fmtLength, lengthOptions } from "./ui.js";
+import { editing, connected, group, setEditing } from "./state.js";
 import { savePlaylist } from "./api.js";
 import { moveScene } from "./playlist-actions.js";
 import { buildFollowerScenes, updateFollowerDefault } from "./followers.js";
 import { drawColorChips, loadImage, extractColors } from "./colors.js";
 import { buildMotionEditor } from "./timeline.js";
+import { drawOffers, sceneOffers } from "./reuse.js";
 
 function sceneEdits(draft) {
   return {
@@ -62,39 +63,6 @@ export function updateEditor(g) {
   fields.dispatchEvent(new Event("followerchange"));
 }
 
-// The different colors that this scene has in all playlists, each with the names of its groups.
-function savedColors(item) {
-  const found = new Map();
-  for (const g of data.groups) {
-    for (const other of g.playlist) {
-      if (other.id === item.id || sceneKey(other) !== sceneKey(item)) continue;
-      const key = String(other.colors);
-      if (!found.has(key)) found.set(key, { colors: other.colors, groups: new Set() });
-      found.get(key).groups.add(g.name);
-    }
-  }
-  return [...found.values()];
-}
-
-function drawSavedColors(container, draft) {
-  container.replaceChildren();
-  for (const { colors, groups } of savedColors(draft.item)) {
-    if (String(colors) === String(draft.colors)) continue;
-    const names = escapeHtml([...groups].join(", "));
-    const row = document.createElement("div");
-    row.className = "color-offer";
-    row.innerHTML = `<span>Colors in ${names}</span><span class="swatches">${labeledSwatches(colors)}</span>
-      <button type="button" class="btn btn-small" aria-label="Use these colors from ${names}">Use these colors</button>`;
-    row.querySelector("button").addEventListener("click", () => {
-      draft.colors = [...colors];
-      buildEditor();
-      $(".editor-colors input").focus();
-      feedback("Colors copied. Select Save to keep them.");
-    });
-    container.append(row);
-  }
-}
-
 export function buildEditor() {
   const g = group();
   const draft = editing;
@@ -102,7 +70,15 @@ export function buildEditor() {
   $(".editor-body").replaceChildren(editor);
   const colorsEl = editor.querySelector(".editor-colors");
   const addBtn = editor.querySelector(".act-add-color");
-  const drawSaved = () => drawSavedColors(editor.querySelector(".saved-colors"), draft);
+  const drawSaved = () => drawOffers(editor.querySelector(".saved-colors"),
+    sceneOffers(draft.item, "colors", draft.colors), "Use these colors",
+    (colors, groups) => ({ label: `Colors in ${groups}`, colors }),
+    (colors) => {
+      draft.colors = colors;
+      buildEditor();
+      $(".editor-colors input").focus();
+      feedback("Colors copied. Select Save to keep them.");
+    });
   const draw = () => {
     drawColorChips(colorsEl, draft.colors, draw, drawSaved, true);
     drawSaved();

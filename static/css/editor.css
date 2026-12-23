@@ -93,6 +93,7 @@ input[type=color]::-webkit-color-swatch { border: 1px solid var(--swatch-ring); 
 .color-offer .btn { margin-left: auto; }
 .saved-colors .color-offer { margin-bottom: 8px; }
 .saved-colors:not(:empty) { margin-bottom: 16px; }
+.saved-timelines .color-offer { margin-top: 8px; }
 .motion-colors .color-chip { padding-right: 10px; font-size: 13px; }
 .motion-toggle { display: flex; gap: 6px; align-items: center; min-height: 44px; cursor: pointer; }
 .motion-hint { margin: -4px 0 0; }

@@ -1,8 +1,11 @@
 import { labeledSwatches } from "./ui.js";
+import { drawOffers, sceneOffers } from "./reuse.js";
 import { data, editing, group } from "./state.js";
 import { analyzeClip } from "./api.js";
 import { timelineFollowers } from "./followers.js";
 import { openCamera } from "./camera.js";
+
+const seconds = (timeline) => Math.round(timeline.duration_ms / 1000);
 
 async function analyzeMotion(draft, file, buildEditor) {
   if (!file || draft.analysis) return;
@@ -46,7 +49,16 @@ export function buildMotionEditor(editor, draft, buildEditor) {
   panel.addEventListener("toggle", () => { draft.timelineOpen = panel.open; });
   const timeline = draft.timeline;
   const state = panel.querySelector(".motion-state");
-  state.textContent = timeline ? "" : "· None";
+  const offers = sceneOffers(draft.item, "timeline", timeline);
+  state.textContent = timeline ? "" : offers.length ? "· Available from another playlist item" : "· None";
+  drawOffers(panel.querySelector(".saved-timelines"), draft.analysis ? [] : offers, "Use this timeline",
+    (saved, groups) => ({ label: `Timeline in ${groups} · ${seconds(saved)} s`, colors: saved.palette }),
+    (saved) => {
+      Object.assign(draft, { timeline: saved, position: 0, previewStart: null, motionError: false,
+        motionStatus: "Timeline copied. Preview or edit it, then select Save." });
+      buildEditor();
+      document.querySelector(".motion-editor .act-motion").focus();
+    });
   content.hidden = !timeline;
   status.hidden = !draft.motionStatus;
   status.textContent = draft.motionStatus || "";
@@ -72,7 +84,7 @@ export function buildMotionEditor(editor, draft, buildEditor) {
     const g = group();
     if (!g || !panel.isConnected) return;
     const users = timelineFollowers(g, draft);
-    const length = `· ${Math.round(timeline.duration_ms / 1000)} s`;
+    const length = `· ${seconds(timeline)} s`;
     note.hidden = !g.followers.length || users.length === g.followers.length;
     const message = !users.length
       ? "All followers use effects or scenes. Select Fixed colors for a follower to let it play this timeline."

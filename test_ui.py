@@ -144,7 +144,7 @@ class DashboardTests(unittest.TestCase):
         expect(editor).to_be_hidden()
         self.assertEqual(self.show.cfg["playlist"][0]["colors"], timeline["palette"])
 
-    def test_scene_offers_its_colors_from_another_playlist(self):
+    def test_scene_offers_its_colors_and_timeline_from_another_playlist(self):
         from playwright.sync_api import expect
 
         self.enterContext(patch.object(self.hub.api, "diy_scenes", return_value={"Color sweep": 1, "Winter glow": 2}))
@@ -152,7 +152,9 @@ class DashboardTests(unittest.TestCase):
         self.hub.update_group(self.show.id, {"followers": [PERMANENT], "playlist": []})
         other = self.hub.create_group({"name": "Front <b>", "leader": ICICLES, "followers": []})
         self.addCleanup(self.hub.shows[other].close)
-        self.hub.update_group(other, {"playlist": sample_playlist()[:1]})
+        timeline = {"duration_ms": 20000, "palette": ["#FF0000", "#0000FF"],
+                    "cues": [{"at_ms": 0, "colors": ["#FF0000"] * 4}]}
+        self.hub.update_group(other, {"playlist": [dict(sample_playlist()[0], timeline=timeline, lan_playback=True)]})
         source = json.dumps(self.hub.shows[other].cfg["playlist"])
         self.page.reload()
         self.page.locator("#btn-add-scene").click()
@@ -167,9 +169,20 @@ class DashboardTests(unittest.TestCase):
         editor.locator(".act-add-color").click()
         expect(offer).to_have_count(1)
         editor.locator(".editor-colors button").last.click()
+        expect(editor.locator(".motion-state")).to_have_text("· Available from another playlist item")
+        editor.locator(".motion-summary").click()
+        saved = editor.locator(".saved-timelines .color-offer")
+        expect(saved).to_contain_text("Timeline in Front <b> · 20 s")
+        saved.get_by_role("button").click()
+        expect(saved).to_have_count(0)
+        expect(editor.locator(".motion-content")).to_be_visible()
+        editor.get_by_label("Whole light").fill("#00ff00")
         editor.locator(".act-save").click()
         expect(editor).to_be_hidden()
-        self.assertEqual(self.show.cfg["playlist"][0]["colors"], sample_playlist()[0]["colors"])
+        item, = self.show.cfg["playlist"]
+        self.assertEqual(item["colors"], sample_playlist()[0]["colors"])
+        self.assertEqual(item["timeline"]["cues"][0]["colors"], ["#00FF00"] + ["#FF0000"] * 3)
+        self.assertFalse(item["lan_playback"])
         self.assertEqual(json.dumps(self.hub.shows[other].cfg["playlist"]), source)
 
         # A scene that nothing else uses has no offer.
@@ -177,7 +190,8 @@ class DashboardTests(unittest.TestCase):
         self.page.locator("#add-scene").select_option(label="Winter glow")
         self.page.locator("#btn-add").click()
         expect(self.page.locator("#editor-dialog .editor-colors input")).to_have_count(2)
-        expect(self.page.locator(".saved-colors .color-offer")).to_have_count(0)
+        expect(self.page.locator(".color-offer:visible")).to_have_count(0)
+        expect(self.page.locator(".motion-state")).to_have_text("· None")
 
     def test_cancel_in_picker_or_new_scene_dialog_does_not_write_playlist(self):
         from playwright.sync_api import expect
