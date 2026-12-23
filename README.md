@@ -161,7 +161,22 @@ scheduled show. If the disk is encrypted, the computer waits at the disk passwor
 after each restart or power loss, and the app starts only after you type that password.
 A user service does not need a desktop login.
 Browsers allow the camera only on `localhost` or HTTPS, so record camera
-captures from a browser on the Linux computer, or serve the app over HTTPS.
+captures from a browser on the Linux computer, or turn on HTTPS.
+
+**Optional: HTTPS with Tailscale.** If the computer and your phone are on the same
+[Tailscale](https://tailscale.com/kb/1312/serve) network, Tailscale can supply a Let's Encrypt
+certificate and renew it. Turn on **HTTPS Certificates** on the **DNS** page of the Tailscale admin
+console, then run:
+
+```bash
+sudo tailscale set --operator="$USER"   # one time, to use serve without sudo
+tailscale serve --bg 8787               # stays on after a restart
+tailscale serve status                  # shows the https:// address
+```
+
+Only devices on your Tailscale network can open this address. The `http://` address continues to
+work for other devices on your home network. The certificate puts the computer's full Tailscale
+name in a public log. To turn off HTTPS, run `tailscale serve --https=443 off`.
 
 To update the app, wait until no show plays. Then run:
 
@@ -283,7 +298,7 @@ The app reads the numbers when you sign in, not on a schedule. If you cut, exten
 select **Update from Govee**. Know these points before you sign in:
 
 - The dashboard uses HTTP, so the password is not encrypted on your network. Sign in on a network
-  that you trust, on the computer that runs the app, or through a VPN such as Tailscale.
+  that you trust, on the computer that runs the app, or through Tailscale.
 - The app saves the password as plain text in `~/.govee-app/govee-account.json`, or in
   `~/.local/state/govee-light-shows/` for the Linux service. This is outside the project folder, so git
   can't include it. Only the user account that runs the app can read the file. The app sends the
