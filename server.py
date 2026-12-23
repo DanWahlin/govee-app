@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
 import captures
+from account import AccountError
 from animation import AnalysisUnavailable, MAX_MEDIA_BYTES, analyze, save_clip
 from captures import CAPTURE_TYPES, byte_range, capture_path, item_capture, saved_capture
 from config import ROOT
@@ -156,6 +157,18 @@ def make_handler(hub):
                     hub.delete_group(parts[2], body["revision"])
                 elif parts == ["api", "devices", "refresh"]:
                     hub.refresh_devices()
+                    hub.update_details()
+                elif parts == ["api", "account", "sign-in"]:
+                    done = hub.sign_in(body.get("email"), body.get("password"), body.get("code", ""))
+                    return self.send_json({**hub.snapshot(), "code_needed": not done})
+                elif parts == ["api", "account", "sign-out"]:
+                    hub.sign_out()
+                elif parts == ["api", "lights", "test"]:
+                    hub.light_test.show(body.get("device"), body.get("segments"), body.get("reversed"))
+                elif parts == ["api", "lights", "save"]:
+                    hub.save_light(body.get("device"), body.get("segments"), body.get("reversed"))
+                elif parts == ["api", "lights", "done"]:
+                    hub.light_test.finish()
                 else:
                     return self.send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
             except RevisionConflict as err:
@@ -167,7 +180,7 @@ def make_handler(hub):
                 return self.send_json({"error": "Group not found"}, HTTPStatus.NOT_FOUND)
             except (ValueError, TypeError) as err:
                 return self.send_json({"error": str(err)}, HTTPStatus.BAD_REQUEST)
-            except GoveeError as err:
+            except (GoveeError, AccountError) as err:
                 return self.send_json({"error": str(err)}, HTTPStatus.BAD_GATEWAY)
             self.send_json(hub.snapshot())
 

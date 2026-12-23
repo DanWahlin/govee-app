@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import patch
 
 import av
+import account
+from account import Account, AccountError
 from PIL import Image
 
 from animation import _distinct, analyze, cue_at, save_clip, validate_timeline
@@ -21,6 +23,7 @@ from govee import GoveeError, request_wait
 from follower_lan import FollowerLan, _block_packet
 from captures import item_capture
 from effects import effect_frame
+from lights import LightDetails
 from power import SleepInhibitor, inhibit_command
 
 NET = "00:00:00:00:00:00:00:01"
@@ -885,6 +888,163 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(scan()[0], {ICICLES, PERMANENT})
             online.remove(PERMANENT)
             self.assertAlmostEqual(scan()[1], 6, delta=0.21)
+
+
+class GoveeAccount:
+    """A simulated Govee account server. Use it in place of http.client.HTTPSConnection."""
+
+    def __init__(self):
+        self.token = "token-1"
+        self.needs_code = False
+        self.requests = []
+        self.devices = []
+
+    def __call__(self, host, timeout):
+        return self
+
+    def request(self, method, path, body, headers):
+        self.requests.append((path, json.loads(body) if body else None, headers))
+
+    def getresponse(self):
+        path, body, headers = self.requests[-1]
+        self.status = 200
+        if path == account.DEVICES_PATH:
+            if headers["Authorization"] != f"Bearer {self.token}":
+                self.status = 401
+            self.answer = {"status": 200, "data": {"devices": self.devices}}
+        elif path == account.CODE_PATH:
+            self.answer = {"status": 200}
+        elif self.needs_code and body.get("code") != "1234":
+            self.answer = {"status": 454}
+        else:
+            self.answer = {"status": 200, "client": {"token": self.token}}
+        return self
+
+    def read(self):
+        return json.dumps(self.answer).encode()
+
+    def close(self):
+        pass
+
+
+class LightDetailTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.server = GoveeAccount()
+        self.enterContext(patch("http.client.HTTPSConnection", self.server))
+        self.account = Account(self.folder / "private" / "login.json")
+
+    def hub(self):
+        hub = tabletop_hub(self.folder / "config.json")
+        self.addCleanup(hub.close)
+        hub.details.account = self.account
+        return hub, next(iter(hub.shows.values()))
+
+    def sign_in(self, count):
+        self.account._save("dan@example.com", "secret-password", self.server.token)
+        # Govee sends the nested objects as JSON text or as objects.
+        self.server.devices = [
+            {"device": PERMANENT, "deviceExt": json.dumps({"deviceSettings": json.dumps({"segmentCount": count})})},
+            {"device": ICICLES, "deviceExt": {"deviceSettings": {"segmentCount": 0}}},
+            {"device": NET, "deviceExt": "not JSON"}, "not a device"]
+
+    def test_account_count_replaces_the_public_count_and_survives_an_outage(self):
+        self.sign_in(12)
+        hub, _ = self.hub()
+        hub.update_details()
+        counts = {d["id"]: d["segments"] for d in hub.snapshot()["devices"]}
+        self.assertEqual(counts, {NET: 0, PERMANENT: 12, ICICLES: 10})
+        self.server.token, self.server.needs_code = "token-2", True  # the token expired
+        hub.update_details()
+        state = hub.snapshot()
+        self.assertIn("Sign in again", state["light_details"]["error"])
+        self.assertNotIn("secret-password", json.dumps(state))
+        self.assertEqual(hub.device(PERMANENT)["segments"], 12)
+        self.assertNotIn(account.CODE_PATH, [path for path, *_ in self.server.requests])
+        self.assertEqual(LightDetails(hub.details.path).counts, {PERMANENT: 12})
+
+    def test_expired_token_signs_in_again(self):
+        self.sign_in(12)
+        self.server.token = "token-2"
+        self.assertEqual(self.account.segment_values()[PERMANENT], 12)
+        self.account.segment_values()
+        paths = [path for path, *_ in self.server.requests]
+        self.assertEqual(paths.count(account.LOGIN_PATH), 1)
+
+    def test_sign_in_uses_the_email_code_and_a_private_file(self):
+        self.server.needs_code = True
+        self.server.devices = [{"device": PERMANENT, "deviceExt": {"deviceSettings": {"segmentCount": "18"}}}]
+        hub, _ = self.hub()
+        login = ("dan@example.com", "secret-password")
+        self.assertFalse(hub.sign_in(*login, ""))
+        with self.assertRaisesRegex(AccountError, "did not accept the code"):
+            hub.sign_in(*login, "9999")
+        self.assertFalse(self.account.signed_in)
+        self.assertTrue(hub.sign_in(*login, "1234"))
+        self.assertEqual(hub.device(PERMANENT)["segments"], 18)
+        self.assertEqual(self.account.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.account.path.parent.stat().st_mode & 0o777, 0o700)
+        clients = {headers["clientId"] for _, body, headers in self.server.requests if body}
+        self.assertEqual(len(clients), 1)
+        hub.sign_out()
+        self.assertFalse(self.account.path.exists())
+        self.assertEqual(hub.device(PERMANENT)["segments"], 18)
+
+    def test_sign_in_reports_a_folder_that_is_read_only(self):
+        hub, _ = self.hub()
+        self.folder.chmod(0o500)
+        self.addCleanup(self.folder.chmod, 0o700)
+        with self.assertRaisesRegex(AccountError, "can't save the sign-in"):
+            hub.sign_in("dan@example.com", "secret-password", "")
+        self.assertFalse(self.account.signed_in)
+
+    def test_password_file_is_outside_the_repository(self):
+        self.assertNotIn(Path(account.__file__).resolve().parent, account.LOGIN_FILE.resolve().parents)
+
+    def test_fixed_colors_reach_segments_above_the_public_count(self):
+        self.sign_in(18)
+        hub, show = self.hub()
+        hub.update_details()
+        hub.api.calls.clear()
+        show.set_follower(hub.device(PERMANENT), ["#FF0000", "#00FF00"], False, False)
+        self.assertEqual(hub.api.calls[0], ("color", PERMANENT, "#FF0000"))
+        self.assertEqual(sorted(i for call in hub.api.calls[1:] for i in call[2]), list(range(15)))
+
+    def test_correction_and_direction_apply_to_effects(self):
+        hub, show = self.hub()
+        hub.save_light(PERMANENT, 9, True)
+        self.assertEqual(json.loads(hub.cfg_path.read_text())["lights"], {PERMANENT: {"segments": 9, "reversed": True}})
+        self.assertEqual(show._in_direction(PERMANENT, [1, 2, 3]), [3, 2, 1])
+        hub.refresh_devices()
+        self.assertEqual((hub.device(PERMANENT)["segments"], hub.device(PERMANENT)["reversed"]), (9, True))
+        hub.save_light(PERMANENT, 15, False)
+        self.assertEqual(hub.cfg["lights"], {})
+
+    def test_light_test_marks_the_ends_and_turns_the_light_off(self):
+        hub, show = self.hub()
+        with patch("lights.COMMAND_GAP_SECONDS", 0), patch("lights.REPAINT_SECONDS", .01):
+            hub.light_test.show(PERMANENT, 12, True)
+            pattern = hub.light_test.pattern
+            hub.light_test.show(PERMANENT, 11, False)
+            self.assertIs(hub.light_test.pattern, pattern)
+            time.sleep(.1)
+            hub.light_test.finish()
+        ends = [call for call in hub.lan.blocks if len(call[2]) == 1]
+        self.assertEqual(ends[:2], [(PERMANENT, (0, 0, 255), (11,)), (PERMANENT, (255, 0, 0), (0,))])
+        self.assertEqual(ends[-2:], [(PERMANENT, (0, 0, 255), (0,)), (PERMANENT, (255, 0, 0), (10,))])
+        self.assertEqual(hub.api.power_state[PERMANENT], 0)
+
+    def test_show_takes_the_light_from_a_test(self):
+        hub, show = self.hub()
+        hub.light_test.show(PERMANENT, 12, False)
+        show.play(0, True)
+        self.assertIsNone(hub.light_test.pattern)
+        self.assertEqual(hub.api.power_state[PERMANENT], 1)
+        with self.assertRaisesRegex(ValueError, "Stop the show"):
+            hub.light_test.show(PERMANENT, 12, False)
+        for device, segments in ((NET, 5), (PERMANENT, 1), (PERMANENT, 57), (PERMANENT, True)):
+            with self.subTest(segments=segments), self.assertRaises(ValueError):
+                hub.save_light(device, segments, False)
 
 
 class EffectFrameTests(unittest.TestCase):

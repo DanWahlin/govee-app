@@ -152,6 +152,7 @@
         <div id="follower-defaults-field" class="field" hidden>
           <span class="label">Follower lights</span>
           <div id="follower-defaults" class="follower-scenes follower-defaults"></div>
+          <button type="button" id="btn-lights" class="btn btn-small" hidden>Light details</button>
         </div>
       </section>
 
@@ -194,6 +195,33 @@
         <button type="button" class="btn camera-close">Cancel</button>
         <button type="button" id="camera-stop" class="btn" hidden>Stop</button>
         <button type="button" id="camera-start" class="btn btn-primary">Play scene and record</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="lights-dialog" class="dialog" aria-labelledby="lights-title">
+    <div class="dialog-body">
+      <div class="dialog-head">
+        <h2 id="lights-title">Light details</h2>
+        <button type="button" id="btn-lights-close" class="btn btn-icon btn-quiet" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4z"/></svg>
+        </button>
+      </div>
+      <p id="lights-source" class="muted small"></p>
+      <form id="govee-sign-in" hidden>
+        <p class="muted small">Use the email and password of your Govee Home app. The computer that runs this app saves them, and updates the values each day.</p>
+        <p id="govee-http" class="muted small">This page is not encrypted. Sign in only on a network that you trust.</p>
+        <label class="field">Email <input type="email" id="govee-email" class="input" autocomplete="username" required></label>
+        <label class="field">Password <input type="password" id="govee-password" class="input" autocomplete="current-password" required></label>
+        <label class="field" id="govee-code-field" hidden>Code from the Govee email <input id="govee-code" class="input" inputmode="numeric" autocomplete="one-time-code"></label>
+        <button class="btn btn-primary">Sign in</button>
+      </form>
+      <div id="lights-list"></div>
+      <div id="lights-message" class="notice" role="status" hidden></div>
+      <div class="dialog-actions">
+        <button type="button" id="btn-govee-sign-out" class="btn btn-quiet">Sign out of Govee</button>
+        <button type="button" id="btn-govee-sign-in" class="btn">Sign in to Govee</button>
+        <button type="button" id="btn-lights-update" class="btn">Update from Govee</button>
       </div>
     </div>
   </dialog>

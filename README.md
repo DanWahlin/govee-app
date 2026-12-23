@@ -263,14 +263,47 @@ If the app can't find the light, it uses fixed colors and reports why under **Ac
 Segment mode works on H706A permanent lights. On H80D1 icicles, it
 lights only the first 30 or so strands, so icicle lights get slower **block effects** instead:
 **Left to right**, **Right to left**, and **Mix palette**. A block command colors one of the
-light's 10 segments (8 strands on H80D1 and H70D1) and reaches every strand. On H80D1, block 1 is
+light's segments (8 strands on H80D1 and H70D1) and reaches every strand. On H80D1, block 1 is
 next to the power source. The app uses block effects for H80D1, H70D1, and H70D2, and for any
 other light with "icicle" in its name in Govee Home. Of the icicle models, only H80D1 had
 a full test on real lights.
 
-The app gets the model and the number of segments of each light from Govee. For some icicle lights,
-Govee lists 15 color segments but 10 brightness segments. The app uses the smaller number.
-Govee does not supply the number of LEDs or the installed length of a light.
+### Light details
+
+The app must know how many segments each light has. Govee's public API gives the model's usual
+number, which is wrong for a light that you cut or extended. For example, it lists 15 segments for
+all H706A lights, but an installed light can have 8, 9, or 12. Your Govee account has the correct
+number, and Govee Home uses it. To let the app read it:
+
+1. Open **Group settings → Light details** and select **Sign in to Govee**.
+2. Enter the email and password of your Govee Home app.
+3. If Govee sends a code by email, enter it and select **Sign in** again.
+
+After that, the app updates the details each day. Select **Update from Govee** to update them
+immediately. Know these points before you sign in:
+
+- The dashboard uses HTTP, so the password is not encrypted on your network. Sign in on a network
+  that you trust, on the computer that runs the app, or through a VPN such as Tailscale.
+- The app saves the password as plain text in `~/.govee-app/govee-account.json`, or in
+  `~/.local/state/govee-app/` for the Linux service. This is outside the project folder, so git
+  can't include it. Only the user account that runs the app can read the file. The app sends the
+  password only to Govee and never shows it. To delete the file, select **Sign out of Govee**.
+- If you installed the Linux service before this feature, add the two `StateDirectory` lines from
+  `deploy/govee-app.service` to your copy. Then run `systemctl --user daemon-reload` and restart
+  the service.
+- Govee does not document this API and can change it. If it fails, or if Govee asks for a new code,
+  the app continues with the last saved numbers and **Light details** shows the reason.
+- The app keeps only the segment numbers, in `light-details.json`. Without a sign-in, it uses the
+  public API. For some icicle lights, that API lists 15 color segments but 10 brightness segments,
+  and the app uses the smaller number.
+- Govee has no information about the direction of a light.
+
+To check a light or correct its direction, stop the show and select **Test this light** in **Light
+details**. The first segment is blue and the last segment is red. If you can't see red, use a lower
+number. If the light is dark after red, use a higher number. If the colors are at the wrong ends,
+select **Reverse direction**. Then select **Save**. Your values have priority over Govee's values.
+The test needs LAN Control, and turns the light off when it ends. A lead light has no test, because
+it plays its own scenes.
 
 The icicles fall many seconds behind if they get more than a few commands a second, so the app
 sends one command every 0.3 seconds, changes only the blocks that differ, and moves a sweep one
@@ -382,6 +415,7 @@ edits apply the next time the scene starts.
 | `playback.py`, `effects.py` | Schedule shows, select follower output, and calculate frames |
 | `power.py` | Prevent sleep while a show plays |
 | `govee.py`, `follower_lan.py` | Send cloud and local network commands |
+| `account.py`, `lights.py` | Read segment counts from the Govee account, save corrections, and test a light |
 | `animation.py`, `captures.py` | Analyze media and locate saved clips |
 | `static/app.js`, `static/js/`, `static/css/` | Connect the dashboard to native browser modules and styles. No build step is required. |
 | `deploy/govee-app.service` | systemd user service template for Linux |

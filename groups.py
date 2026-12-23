@@ -10,6 +10,7 @@ from config import DEFAULT_STEP_SECONDS, load_config, save_config
 from effects import BLOCK_EFFECTS, EFFECTS, effect_metadata
 from follower_lan import FollowerLan
 from govee import GoveeError, has, segment_count
+from lights import DETAILS_FILE, UPDATE_SECONDS, LightDetails, LightTest, check_light
 from playback import GroupShow
 from playlist import FOLLOWER_CHOICES, FOLLOWER_FIXED, PlaylistValidator, RevisionConflict
 from power import SleepInhibitor
@@ -29,28 +30,83 @@ def can_follow(dev):
 class Hub:
     """Owns the Govee client, the device list, the config file, and every group show."""
 
-    def __init__(self, cfg_path, api):
+    def __init__(self, cfg_path, api, account=None):
         self.cfg_path = cfg_path
         self.api = api
         self.lock = threading.RLock()
         self.devices = {}
+        self.cfg = {}
+        self.details = LightDetails(cfg_path.with_name(DETAILS_FILE), account)
+        self.light_test = LightTest(self)
+        self.closed = threading.Event()
         self.scene_cache = {}
         self.sleep_lock = SleepInhibitor()
         self.refresh_devices()
         self.validator = PlaylistValidator(self)
         self.cfg = load_config(self.cfg_path, self.devices, self.find_scene)
+        self._apply_details()
         self.lan = FollowerLan()
         self.shows = {}
         for group in self.cfg["groups"]:
             self._start_show(group)
+        if account:
+            threading.Thread(target=self._update_details_daily, daemon=True, name="light-details").start()
 
     # ----- devices and scenes -----
     def refresh_devices(self):
         devices = {d["device"]: d for d in self.api.devices()}
         with self.lock:
+            self.details.apply(devices, self.cfg.get("lights", {}))
             self.devices = devices
             self.scene_cache.clear()
             self.version = uuid.uuid4().hex
+
+    def _apply_details(self):
+        with self.lock:
+            self.details.apply(self.devices, self.cfg.get("lights", {}))
+            self.version = uuid.uuid4().hex
+
+    def update_details(self):
+        self.details.update()
+        self._apply_details()
+
+    def sign_in(self, email, password, code):
+        """Return False if the user must enter the code from the Govee email."""
+        if not self.details.account.sign_in(email, password, code):
+            return False
+        self.update_details()
+        return True
+
+    def sign_out(self):
+        self.details.account.sign_out()
+        self.update_details()
+
+    def _update_details_daily(self):
+        wait = self.details.seconds_to_update()
+        while not self.closed.wait(wait):
+            self.update_details()
+            wait = UPDATE_SECONDS
+
+    def save_light(self, device_id, segments, backwards):
+        """Save the user's corrections. A value that agrees with Govee stays automatic."""
+        dev = self.device(device_id)
+        check_light(dev, segments, backwards)
+        light = {**({"segments": segments} if segments != self.details.automatic(dev) else {}),
+                 **({"reversed": True} if backwards else {})}
+        with self.lock:
+            lights = {**self.cfg.get("lights", {}), device_id: light}
+            self.save({**self.cfg, "lights": {key: value for key, value in lights.items() if value}})
+            self._apply_details()
+        self.light_test.finish()
+
+    def check_not_in_use(self, device_id):
+        with self.lock:
+            for show in self.shows.values():
+                if device_id == show.cfg["leader"]:
+                    # A show that follows the schedule would start when the test turns on the light.
+                    raise ValueError("A lead light plays its own scenes, so it has no test")
+                if device_id in show.cfg["followers"] and show.status != "idle":
+                    raise ValueError("Stop the show before you test this light")
 
     def device(self, device_id):
         dev = self.devices.get(device_id)
@@ -221,6 +277,8 @@ class Hub:
             self.sleep_lock.hold(active)
 
     def close(self):
+        self.closed.set()
+        self.light_test.finish()
         for show in list(self.shows.values()):
             show.close()
         self.update_awake()
@@ -243,13 +301,15 @@ class Hub:
                     group_of[f] = g["id"]
             devices = [{
                 "id": d["device"], "name": d["deviceName"], "sku": d["sku"],
-                "segments": segment_count(d), "can_lead": can_lead(d), "can_follow": can_follow(d),
+                "segments": segment_count(d), "auto_segments": self.details.automatic(d),
+                "reversed": d["reversed"], "can_lead": can_lead(d), "can_follow": can_follow(d),
                 "group": group_of.get(d["device"]),
             } for d in sorted(self.devices.values(), key=lambda d: d["deviceName"].lower())
                 if can_lead(d) or can_follow(d)]
             return {
                 **state,
                 "devices": devices,
+                "light_details": self.details.status(),
                 "animation_prototype": config.LAN_ANIMATION_ENABLED,
                 "follower_effects": {**EFFECTS, **BLOCK_EFFECTS} if config.LAN_ANIMATION_ENABLED else {},
                 "effect_metadata": effect_metadata() if config.LAN_ANIMATION_ENABLED else {},

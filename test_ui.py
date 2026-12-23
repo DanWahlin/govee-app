@@ -5,11 +5,13 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
 import app
-from test_animation import ICICLES, PERMANENT, sample_playlist, tabletop_hub
+from account import Account
+from test_animation import ICICLES, PERMANENT, GoveeAccount, sample_playlist, tabletop_hub
 
 
 @unittest.skipUnless(find_spec("playwright"), "Install Playwright to run the browser tests")
@@ -415,6 +417,57 @@ class DashboardTests(unittest.TestCase):
         editor.locator(".act-save").click()
         expect(editor).to_be_hidden()
         self.assertEqual(self.show.cfg["playlist"][1]["length_seconds"], 120)
+
+    def test_light_details_test_and_save_a_correction(self):
+        from playwright.sync_api import expect
+
+        self.page.locator("#btn-lights").click()
+        rows = self.page.locator(".light-row")
+        expect(rows).to_have_count(2)
+        icicles, permanent = rows.nth(0), rows.nth(1)
+        icicles.locator(".light-segments").fill("9")
+        permanent.locator(".light-test").click()
+        expect(self.page.locator("#lights-message")).to_contain_text("Blue")
+        show = self.hub.light_test.show
+        self.hub.light_test.show = lambda *choice: (time.sleep(0.4), show(*choice))
+        permanent.locator(".light-segments").fill("12")
+        permanent.locator(".switch").check()
+        permanent.locator(".light-save").click()
+        expect(permanent).to_contain_text("Your value. Govee gives 15.")
+        expect(icicles.locator(".light-segments")).to_have_value("9")
+        self.assertIsNone(self.hub.light_test.pattern)
+        light = self.hub.device(PERMANENT)
+        self.assertEqual((light["segments"], light["reversed"]), (12, True))
+        permanent.locator(".light-test").click()
+        expect(self.page.locator("#lights-message")).to_contain_text("Blue")
+        self.page.keyboard.press("Escape")
+        expect(self.page.locator(".seg")).to_have_count(12)
+        self.page.wait_for_function("fetch('/api/state').then(() => true)")
+        self.page.wait_for_timeout(500)
+        self.assertIsNone(self.hub.light_test.pattern)
+
+    def test_sign_in_to_govee_with_an_email_code(self):
+        from playwright.sync_api import expect
+
+        server = GoveeAccount()
+        server.needs_code = True
+        server.devices = [{"device": PERMANENT, "deviceExt": {"deviceSettings": {"segmentCount": 9}}}]
+        self.enterContext(patch("http.client.HTTPSConnection", server))
+        self.hub.details.account = Account(self.hub.cfg_path.with_name("login.json"))
+        self.page.locator("#btn-lights").click()
+        dialog = self.page.get_by_role("dialog", name="Light details")
+        dialog.get_by_role("button", name="Sign in to Govee").click()
+        dialog.get_by_label("Email", exact=True).fill("dan@example.com")
+        dialog.get_by_label("Password").fill("secret-password")
+        dialog.get_by_role("button", name="Sign in", exact=True).click()
+        dialog.get_by_label("Code from the Govee email").fill("1234")
+        dialog.get_by_role("button", name="Sign in", exact=True).click()
+        expect(dialog.locator("#lights-message")).to_have_text("Signed in to Govee.")
+        expect(dialog.locator(".light-segments").nth(1)).to_have_value("9")
+        self.assertEqual(self.page.locator("#govee-password").input_value(), "")
+        dialog.get_by_role("button", name="Sign out of Govee").click()
+        expect(dialog.get_by_role("button", name="Sign in to Govee")).to_be_visible()
+        self.assertFalse(self.hub.details.account.signed_in)
 
     def test_group_defaults_apply_without_saving_item_overrides(self):
         from playwright.sync_api import expect

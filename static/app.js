@@ -5,6 +5,7 @@ import { renderLights, updatePreview } from "./js/light-preview.js";
 import { renderPlaylist, cancelRowDrag, rowDrag, closeAddPanel } from "./js/playlist.js";
 import { updateEditor, buildEditor, canDiscardEdits, hasUnsavedEdits, discardEditor } from "./js/scene-editor.js";
 import { renderFollowerDefaults } from "./js/followers.js";
+import { renderLightDetails } from "./js/lights.js";
 import "./js/groups.js";
 import "./js/theme.js";
 
@@ -93,6 +94,7 @@ function render() {
   if (editing) updateEditor(g);
   renderEvents(g);
   renderFollowerDefaults(g);
+  renderLightDetails(g);
   tick();
 }
 

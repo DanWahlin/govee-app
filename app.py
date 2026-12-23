@@ -12,6 +12,7 @@ import logging
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from account import Account
 from config import CONFIG_PATH
 from govee import Govee, load_key
 from groups import Hub
@@ -29,7 +30,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     api = Govee(load_key())
-    hub = Hub(args.config, api)
+    hub = Hub(args.config, api, Account())
     try:
         with ThreadingHTTPServer((args.host, args.port), make_handler(hub)) as server:
             log.info("Govee Light Shows running at http://127.0.0.1:%s", server.server_port)

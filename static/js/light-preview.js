@@ -60,7 +60,7 @@ export function renderLights(g) {
     const meta = data.effect_metadata?.[liveEffect];
     if (meta && followerColors && !failed) {
       previews.set(visual, { effect: liveEffect, colors: followerColors, meta,
-        started: receivedAt - g.effects.elapsed * 1000 });
+        reversed: f.reversed, started: receivedAt - g.effects.elapsed * 1000 });
       updatePreview(visual);
     } else {
       previews.delete(visual);
@@ -69,8 +69,10 @@ export function renderLights(g) {
   });
 }
 
-function paintFollowerColors(visual, colors, offset = 0) {
-  visual.querySelectorAll(".icicle, .seg, .solid").forEach((part, k) => {
+function paintFollowerColors(visual, colors, offset = 0, reversed = false) {
+  const parts = [...visual.querySelectorAll(".icicle, .seg, .solid")];
+  if (reversed) parts.reverse();
+  parts.forEach((part, k) => {
     const c = colors ? colors[(k + offset) % colors.length] : "";
     part.style.setProperty("--light-color", c);
     part.classList.toggle("lit", !!c && c !== "#000000");
@@ -80,12 +82,12 @@ function paintFollowerColors(visual, colors, offset = 0) {
 export function updatePreview(visual) {
   const preview = previews.get(visual);
   if (!preview) return;
-  const { effect, colors, meta, started } = preview;
+  const { effect, colors, meta, started, reversed } = preview;
   const position = Math.max(0, performance.now() - started) / (meta.seconds * 1000);
   const step = Math.floor(position);
   if (reducedMotion.matches || effect === "mix" || effect === "blocks-mix") {
     const offset = reducedMotion.matches ? 0 : step;
-    if (preview.offset !== offset) paintFollowerColors(visual, colors, offset);
+    if (preview.offset !== offset) paintFollowerColors(visual, colors, offset, reversed);
     preview.offset = offset;
     return;
   }
@@ -106,7 +108,7 @@ export function updatePreview(visual) {
     const head = phase * (count + meta.band);
     return head - meta.band <= segment && segment < head ? colors[step % colors.length] : "#000000";
   });
-  paintFollowerColors(visual, frame);
+  paintFollowerColors(visual, frame, 0, reversed);
 }
 
 function renderIcicles(strands) {

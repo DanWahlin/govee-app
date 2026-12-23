@@ -95,6 +95,17 @@
 .pick input { width: 16px; height: 16px; margin: 0; }
 .pick .pick-name { flex: 1; overflow-wrap: anywhere; }
 .pick .pick-meta { font-size: 12px; color: var(--muted); }
+#btn-lights { margin-top: 12px; }
+#govee-sign-in { padding: 0 0 18px; }
+#govee-sign-in p { margin: 0 0 12px; }
+#govee-sign-in .input { width: 100%; margin-top: 6px; }
+.dialog .light-row { border-top: 1px solid var(--line); }
+.light-row legend { float: left; width: 100%; padding: 14px 0 8px; font-weight: 600; }
+.light-fields, .light-actions { clear: both; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; }
+.light-fields label { display: flex; align-items: center; gap: 10px; }
+.light-segments { width: 84px; }
+.light-row p { margin: 6px 0 10px; }
+#lights-message { position: sticky; bottom: 12px; background-color: var(--card); }
 .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 20px; }
 .dialog-actions .btn-ghost-danger { margin-left: 0; }
 .dialog .field { display: block; margin-bottom: 18px; }

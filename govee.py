@@ -135,7 +135,12 @@ def has(dev, instance):
 
 
 def segment_count(dev):
-    """The number of segments that can have their own color. Govee lists 15 color segments for
+    """The number of segments that can have their own color: the real count when the app knows it."""
+    return dev.get("segments") or public_segment_count(dev)
+
+
+def public_segment_count(dev):
+    """The number of segments that the cloud API accepts. Govee lists 15 color segments for
     some icicle lights that have 10, but lists the brightness segments correctly."""
     counts = {}
     for cap in dev.get("capabilities", []):

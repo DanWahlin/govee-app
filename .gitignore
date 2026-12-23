@@ -5,4 +5,6 @@ __pycache__/
 .venv/
 captures/
 /config.json
+govee-account.json
+/light-details.json
 /*.json.bak

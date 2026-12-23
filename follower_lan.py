@@ -15,6 +15,8 @@ MISSING_SCAN_SECONDS = 1.5
 SCAN_REPEAT_SECONDS = 0.4
 # A segment frame carries 3 bytes per segment in a packet whose length field is one byte.
 MAX_FRAME_SEGMENTS = 84
+BLOCK_MASK_BYTES = 7
+MAX_BLOCKS = 8 * BLOCK_MASK_BYTES
 
 
 def _message(cmd, data):
@@ -40,7 +42,7 @@ def _segment_frame_packet(colors):
 
 def _block_packet(rgb, mask):
     """One ptReal command that sets every block (segment) in the bit mask to one color."""
-    data = bytes([0x33, 0x05, 0x15, 0x01, *rgb, 0, 0, 0, 0, 0]) + mask.to_bytes(7, "little")
+    data = bytes([0x33, 0x05, 0x15, 0x01, *rgb, 0, 0, 0, 0, 0]) + mask.to_bytes(BLOCK_MASK_BYTES, "little")
     data += bytes([reduce(lambda a, b: a ^ b, data, 0)])
     # Some lights apply only the first command in a message, so send one per message.
     return _message("ptReal", {"command": [base64.b64encode(data).decode()]})

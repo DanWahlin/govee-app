@@ -9,7 +9,7 @@ import time
 import config
 from animation import cue_at
 from effects import BLOCK_EFFECTS, BLOCK_STEP_SECONDS, EFFECTS, block_frame, effect_frame
-from govee import GoveeError, request_wait, segment_count
+from govee import GoveeError, public_segment_count, request_wait, segment_count
 from playlist import FOLLOWER_CHOICES, effects_for, follower_choices, follower_outputs, is_icicle
 
 STATE_POLL_SECONDS = 60
@@ -160,6 +160,7 @@ class GroupShow:
         step = cfg["playlist"][index]
         colors = [int(c[1:], 16) for c in step["colors"]]
         leader = self.hub.device(cfg["leader"])
+        self.hub.light_test.release([cfg["leader"], *cfg["followers"]])
         own_scenes, own_effects = follower_outputs(cfg, step, self.hub.devices)
         scene_followers, followers = [], []
         for device_id in cfg["followers"]:
@@ -292,10 +293,11 @@ class GroupShow:
             self.hub.api.power(dev, True)
         if on_lan:
             return
-        count = segment_count(dev)
-        if not count:
+        count, public = segment_count(dev), public_segment_count(dev)
+        if not count or count > public:
+            # The cloud API can't reach segments above its own count, so give them the first color.
             self.hub.api.color(dev, colors[0])
-            return
+        count = min(count, public)
         groups = {}
         for seg in range(count):
             groups.setdefault(colors[seg % len(colors)], []).append(seg)
@@ -334,7 +336,7 @@ class GroupShow:
                 return
             running["next"] = now + EFFECT_INTERVAL_SECONDS
             elapsed = now - running["started"]
-            frames = {device_id: effect_frame(effect, running["colors"], count, elapsed)
+            frames = {device_id: self._in_direction(device_id, effect_frame(effect, running["colors"], count, elapsed))
                       for device_id, (effect, count) in running["targets"].items()
                       if effect in EFFECTS and device_id not in running["failed"]}
             sends = self._next_block_commands(running, elapsed, now)
@@ -355,6 +357,9 @@ class GroupShow:
                     running["failed"].add(device_id)
                     self.add_event(f"Stopped LAN effect for {self.hub.name(device_id)}: {error}", "error")
 
+    def _in_direction(self, device_id, frame):
+        return frame[::-1] if self.hub.devices.get(device_id, {}).get("reversed") else frame
+
     def _next_block_commands(self, running, elapsed, now):
         """Queue the blocks that differ from what the light shows, and release one command per gap.
 
@@ -366,7 +371,8 @@ class GroupShow:
             if step != state["step"]:
                 state["step"] = step
                 groups = {}
-                for b, rgb in enumerate(block_frame(effect, running["colors"], count, step)):
+                frame = self._in_direction(device_id, block_frame(effect, running["colors"], count, step))
+                for b, rgb in enumerate(frame):
                     if state["shown"][b] != rgb:
                         groups.setdefault(rgb, []).append(b)
                 state["queue"] = list(groups.items())
@@ -615,6 +621,7 @@ class GroupShow:
                 "followers": [{"id": f, "name": self.hub.name(f),
                                "allows_timeline": f not in defaults and f not in default_effects,
                                "segments": segment_count(self.hub.devices.get(f, {})),
+                               "reversed": self.hub.devices.get(f, {}).get("reversed", False),
                                "icicles": is_icicle(self.hub.devices.get(f, {})),
                                "effects": list(effects_for(self.hub.devices.get(f, {})))} for f in cfg["followers"]],
                 "follower_defaults": {key: cfg.get(key, {}) for key in FOLLOWER_CHOICES},
