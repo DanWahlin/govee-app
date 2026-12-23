@@ -395,14 +395,25 @@ class GroupShow:
             self.paused_remaining = None
         self.hub.update_awake()
 
-    def stop(self, turn_off_leader):
+    def advance(self):
+        """Start the next scene, unless the lead light is off. A scene command turns a light on, so
+        without this check a scene change could undo Govee's schedule before the next power reading."""
+        if self.cfg["follow_schedule"]:
+            self.poll_generation += 1
+            self.last_poll = time.time()
+            self.apply_leader_state(self.hub.api.state(self.hub.device(self.cfg["leader"])))
+            if self.status != "playing":
+                return
+        self.play(self.neighbor(self.index, 1), False)
+
+    def stop(self):
         cfg = self.cfg
         with self.lock:
             self._idle()
             self.error = None
         self.hub.update_awake()
         failed = []
-        for device_id in ([cfg["leader"]] if turn_off_leader else []) + cfg["followers"]:
+        for device_id in [cfg["leader"], *cfg["followers"]]:
             with self.device_errors(device_id, failed):
                 self.hub.api.power(self.hub.device(device_id), False)
                 if device_id == cfg["leader"]:
@@ -425,7 +436,7 @@ class GroupShow:
         elif action == "stop":
             self.interrupt.clear()
             self.requested_power = 0
-            self.stop(turn_off_leader=True)
+            self.stop()
         elif action in ("next", "prev"):
             self.play(self.neighbor(self.index, 1 if action == "next" else -1), self.status == "idle")
         elif action == "goto":
@@ -502,7 +513,10 @@ class GroupShow:
             self.play(self.neighbor(None, 1), True)
         elif power == 0 and self.status != "idle":
             self.add_event("Lead light turned off by schedule; stopping show")
-            self.stop(turn_off_leader=False)
+            # A scene sent just before this reading can have turned the lead light on again. Turn it
+            # off too, and wait for "off" before a new "on" can start the show.
+            self.requested_power = 0
+            self.stop()
 
     def run(self):
         request_wait.set(self.wait_for_cloud)
@@ -522,11 +536,11 @@ class GroupShow:
                 if self.interrupt.is_set():
                     continue
                 now = time.time()
-                if now - self.last_poll >= STATE_POLL_SECONDS:
-                    self.poll_leader()
                 deadline = self.next_change
                 if self.status == "playing" and deadline and now >= deadline:
-                    self.play(self.neighbor(self.index, 1), False)
+                    self.advance()
+                elif now - self.last_poll >= STATE_POLL_SECONDS:
+                    self.poll_leader()
                 self.paint_animation()
                 self.paint_effects()
             except PlaybackInterrupted:

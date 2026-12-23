@@ -183,8 +183,10 @@ systemctl --user restart govee-app.service
 - **Group settings** save automatically. Set the scene length from 30 seconds to 1 hour.
   To override it for one item, select **Edit → Playback → Scene length** and then **Save**.
 - **Follow Govee schedule**: the show starts when the lead light turns on and stops (followers
-  off) when it turns off. The app checks each lead light every 60 seconds.
-  After you select **Stop**, the show stays stopped until the lead light turns off and then on
+  off) when it turns off. The app checks each lead light every 60 seconds and before each automatic
+  scene change, because a scene command turns on a light that is off. The app does not store the
+  schedule times; set them on the lead light in Govee Home.
+  After the schedule stops the show or you select **Stop**, the show stays stopped until the lead light turns off and then on
   again, even if the lead light did not turn off. To play sooner, start the show in the app.
 - If a scheduled scene change fails, the current scene and its follower effects continue. The app
   tries again after 10, 30, 60, and 120 seconds, and then every 5 minutes.

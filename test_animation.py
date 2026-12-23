@@ -470,6 +470,32 @@ class PlaybackTests(unittest.TestCase):
                 self.assertEqual([self.read_lead(p) for p in (1, None, 1, 0)], ["idle"] * 4)
                 self.assertEqual(self.read_lead(1), "playing")
 
+    def test_scene_change_does_not_turn_on_lights_that_the_schedule_turned_off(self):
+        self.hub.update_group(self.group_id, {"follow_schedule": True})
+        self.read_lead(1)
+        self.cloud.power_state[NET] = 0
+        self.cloud.calls.clear()
+        self.show.last_poll = self.show.next_change = time.time()
+        self.show.start()
+        try:
+            deadline = time.time() + 2
+            while self.show.status != "idle" and time.time() < deadline:
+                time.sleep(0.02)
+            time.sleep(0.1)
+        finally:
+            self.show.close()
+        self.assertEqual(self.cloud.calls, [("power", d, False) for d in (NET, ICICLES, PERMANENT)])
+
+    def test_old_on_reading_after_a_scheduled_stop_does_not_restart_the_show(self):
+        self.assertEqual([self.read_lead(p) for p in (1, 0, 1, 0, 1)],
+                         ["playing", "idle", "idle", "idle", "playing"])
+
+    def test_scene_change_continues_when_the_lead_light_is_on(self):
+        self.hub.update_group(self.group_id, {"follow_schedule": True})
+        self.show.play(0, True)
+        self.show.advance()
+        self.assertEqual((self.show.status, self.show.index), ("playing", 1))
+
     def test_start_ignores_one_old_off_reading(self):
         self.show.handle({"action": "stop"})
         self.show.handle({"action": "start"})
@@ -572,7 +598,7 @@ class PlaybackTests(unittest.TestCase):
             self.show.handle({"action": "pause"})
             self.show.paint_animation()
             self.show.paint_animation()
-            self.show.stop(turn_off_leader=True)
+            self.show.stop()
             self.show.paint_animation()
         self.assertEqual(self.hub.lan.calls, [((ICICLES,), c) for c in ("#FF0000", "#FFFFFF", "#FF0000")])
         self.assertIn(("segments", PERMANENT, (0, 3, 6, 9, 12), 0xFF0000), self.cloud.calls)
