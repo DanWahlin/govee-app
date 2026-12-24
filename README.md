@@ -561,4 +561,5 @@ python3 -m venv .venv
 To use Playwright's Chromium instead of Chrome, run `.venv/bin/python -m playwright install chromium`
 and set `PLAYWRIGHT_CHANNEL=chromium` for the test command. On Windows, use `.venv\Scripts\python`;
 Microsoft Edge also works with `PLAYWRIGHT_CHANNEL=msedge`. GitHub Actions runs the tests
-on Linux, macOS, and Windows, and checks the browser modules, on pushes and pull requests.
+on Linux and Windows, and checks the browser modules, on pushes and pull requests. Run the tests on
+a Mac before you push, because GitHub does not test macOS.
