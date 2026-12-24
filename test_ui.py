@@ -1,4 +1,5 @@
 """Browser regression tests. Use a temporary playlist and simulated lights only."""
+import datetime
 from importlib.util import find_spec
 import json
 import os
@@ -517,3 +518,78 @@ class DashboardTests(unittest.TestCase):
         editor.locator(".act-save").click()
         expect(editor).to_be_hidden()
         self.assertEqual(self.show.cfg["playlist"][0]["follower_fixed"], [self.show.cfg["followers"][0]])
+
+    def test_season_playlist_can_be_made_edited_and_used(self):
+        from playwright.sync_api import expect
+
+        self.enterContext(patch("seasons.show_day", lambda: datetime.date(2026, 6, 1)))
+        page = self.page
+        main = self.show.cfg["playlist"]
+        page.locator("#playlist-options summary").click()
+        page.get_by_role("button", name="New playlist").click()
+        dialog = page.get_by_role("dialog", name="New playlist")
+        dialog.get_by_label("Name").fill("Christmas")
+        dialog.locator("#playlist-copy").select_option(label="Copy the scenes from Main")
+        dialog.get_by_label("Use by date").check()
+        dialog.locator("#start-month").select_option("11")
+        dialog.locator("#start-day").select_option("30")
+        dialog.locator("#start-month").select_option("02")
+        expect(dialog.locator("#start-day")).to_have_value("29")
+        dialog.locator("#start-month").select_option("11")
+        dialog.locator("#end-month").select_option("01")
+        dialog.locator("#end-day").select_option("06")
+        dialog.get_by_role("button", name="Create playlist").click()
+        expect(dialog).to_be_hidden()
+        picker = page.locator("#playlist-select")
+        expect(picker.locator("option:checked")).to_have_text("Christmas")
+        expect(page.locator("#playlist-info")).to_contain_text("Not in use · Nov 29 to Jan 6 each year")
+        christmas = self.show.cfg["playlists"][1]
+        self.assertEqual((christmas["start"], christmas["end"]), ("11-29", "01-06"))
+
+        expect(page.locator(".act-play").first).to_be_disabled()
+        page.locator(".act-edit").first.click()
+        page.locator(".item-length select").select_option("300")
+        page.locator(".act-save").click()
+        expect(page.locator("#editor-dialog")).to_be_hidden()
+        self.assertEqual(self.show.cfg["playlists"][1]["playlist"][0]["length_seconds"], 300)
+        self.assertEqual(self.show.cfg["playlist"], main)
+
+        page.get_by_role("button", name="Use this playlist").click()
+        expect(picker.locator("option:checked")).to_have_text("Christmas (in use)")
+        expect(page.locator(".act-play").first).to_be_enabled()
+        self.assertEqual(self.show.cfg["playlist_id"], christmas["id"])
+
+        picker.select_option(label="Main")
+        page.locator("#playlist-options summary").click()
+        page.get_by_role("button", name="Name and dates").click()
+        page.once("dialog", lambda confirm: confirm.accept())
+        page.get_by_role("button", name="Delete playlist").click()
+        expect(picker).to_be_hidden()
+        self.assertEqual([p["name"] for p in self.show.cfg["playlists"]], ["Christmas"])
+
+    def test_shuffle_and_controls_for_all_groups(self):
+        from playwright.sync_api import expect
+
+        page = self.page
+        page.get_by_label("Shuffle").check()
+        expect(page.locator("#feedback")).to_have_text("Group settings saved.")
+        self.assertTrue(self.show.cfg["shuffle"])
+        expect(page.locator("#all-groups")).to_be_hidden()
+
+        self.hub.update_group(self.show.id, {"followers": [ICICLES]})
+        second = self.hub.shows[self.hub.create_group({"name": "Front", "leader": PERMANENT, "followers": []})]
+        self.addCleanup(second.close)
+        self.hub.update_group(second.id, {"follow_schedule": False, "playlist": [
+            {**sample_playlist()[0], "name": "Meteor shower", "value": 11}]})
+        shows = (self.show, second)
+        for button, disabled, status in (("Start all", "Start all", "playing"), ("Pause all", "Pause all", "paused"),
+                                         ("All off", "Pause all", "idle")):
+            page.get_by_role("button", name=button).click()
+            expect(page.get_by_role("button", name=disabled)).to_be_disabled()
+            self.wait_for(lambda: all(show.status == status for show in shows))
+
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 5
+        while not condition():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)

@@ -73,11 +73,14 @@ Git ignores `config.json` and the `captures/` and `backups/` directories.
 
 ### Backups
 
-The app makes one backup each day while it runs. Each backup is a folder with the date as its
-name, for example `backups/2026-12-23`. It contains `config.json` and the saved videos. The app
-keeps the 30 newest backups. A video that did not change uses no more disk space.
-After each backup, the app removes videos from `captures` that no scene uses, if they are more
-than one day old. Those videos stay in the older backups until the app removes the backups.
+The app looks for changes when it starts and then one time each hour. It makes a backup only if a
+playlist or a setting changed after the newest backup. Each backup is a folder with the date and
+time as its name, for example `backups/2026-12-23_2100`. It contains `config.json` and the saved
+videos. The app keeps the 30 newest backups. A video that did not change uses no more disk space.
+
+At the same time, the app removes videos from `captures` that no scene uses, if they are more than
+one day old. The videos of a deleted scene stay in the older backups until the app removes the
+backups.
 
 To restore a backup:
 
@@ -96,8 +99,8 @@ start it with `--config` and a different file.
 Stop the old server before starting the updated one. Use the same start command as
 before, then reload each browser. The first time the app upgrades an older configuration,
 it saves the original as `config.json.bak` unless that backup already exists. Each
-playlist entry gets a permanent ID, so two copies of a scene can have different colors
-and recordings. The app still reads existing name-based recordings. It does not rename them.
+group's playlist gets the name **Main**. Each playlist entry gets a permanent ID, so two copies of
+a scene can have different colors and recordings. The app still reads existing name-based recordings. It does not rename them.
 
 If two browsers edit the same group, the app rejects a save based on an older version.
 Reopen the scene or group to see the latest settings before you edit it again.
@@ -118,6 +121,10 @@ On a trusted home network, run `python3 app.py --host 0.0.0.0` instead of the de
 start command. On a phone on the same network, open `http://<mac-local-ip>:8787`.
 Replace `<mac-local-ip>` with the Mac's local IP address. To record with the phone camera, use
 [HTTPS](#optional-https-with-tailscale).
+
+To put the app on an iPhone Home Screen, open it in Safari, select **Share → Add to Home Screen**,
+and keep **Open as Web App** on if iOS shows it. The app then opens in full screen with the group that was open. It has no reload
+button. After an upgrade, close the app fully and open it again.
 
 ## Quick start on Windows
 
@@ -265,6 +272,11 @@ name in a public log. To turn off HTTPS, run `tailscale serve --https=443 off`.
   again, even if the lead light did not turn off. To play sooner, start the show in the app.
 - If a scheduled scene change fails, the current scene and its follower effects continue. The app
   tries again after 10, 30, 60, and 120 seconds, and then every 5 minutes.
+- **Season playlists**: a group can have more than one playlist. See [Season playlists](#season-playlists).
+- **Shuffle**, in **Group settings**, plays all scenes one time in a random order, then makes a new order.
+  The list on the page does not change its order.
+- **Start all**, **Pause all**, and **All off** control all groups. They show when you have two or more
+  groups. **Start all** also continues paused shows, and ignores a group with no scene to play.
 - Drag the six-dot handle on the left of a playlist row to move the scene. Drop it to
   save the new order, or press **Esc** to cancel. You can also focus the handle and use
   the **Up** and **Down** arrow keys.
@@ -294,6 +306,31 @@ name in a public log. To turn off HTTPS, run `tailscale serve --https=443 off`.
   and start the app again.
 - Use the sun and moon switch in the top bar to change between light and dark themes. Each
   browser remembers its own choice. Dark is the default.
+
+## Season playlists
+
+Each group starts with one playlist, **Main**. To add one, for example for Halloween:
+
+1. Select **•••** next to the playlist name, then select **New playlist**.
+2. Enter a name. Start with no scenes, or copy the scenes of a different playlist.
+3. To start the playlist by date, turn on **Use by date** and set the first day and the last day.
+4. Select **Create playlist**, then add or change its scenes. The show does not change while you do this,
+   unless today is in the dates.
+
+Use the menu next to **Playlist** to look at a different playlist and to edit it. **(in use)** shows
+the playlist that the show plays. To change the show by hand, select **Use this playlist**.
+To rename a playlist, change its dates, or delete it, select **••• → Name and dates**.
+
+- The dates are the same each year, include the last day, and can continue into January.
+  The dates of two playlists in a group cannot overlap.
+- The playlist changes at 4 AM on the computer that runs the app, so a show that continues after
+  midnight does not change. If today is in the dates when you save them, the playlist changes immediately.
+- After the last day, the first playlist without dates starts. Keep one playlist without dates for this.
+- If you select a playlist by hand, it stays in use until the dates start or end a playlist.
+- A playlist with dates but no scene to play waits. It starts when you add a scene.
+- A date changes the playlist only. It does not turn on the lights. If the show is stopped, the new playlist
+  plays when the show next starts.
+- You can record new videos and play one scene only in the playlist that is in use.
 
 ## GIF, video, and camera setup
 
@@ -491,12 +528,13 @@ edits apply the next time the scene starts.
 | --- | --- |
 | `app.py`, `server.py` | Start and stop the app, serve files, and handle HTTP requests |
 | `config.py`, `groups.py`, `playlist.py` | Upgrade and store configurations, validate edits, and manage groups |
+| `seasons.py` | Keep the playlists of a group and select one by date |
 | `playback.py`, `effects.py` | Schedule shows, select follower output, and calculate frames |
 | `power.py` | Prevent sleep while a show plays |
 | `govee.py`, `follower_lan.py` | Send cloud and local network commands |
 | `account.py`, `lights.py` | Read segment counts from the Govee account, save corrections, and test a light |
 | `animation.py`, `captures.py` | Analyze media, and locate or remove saved clips |
-| `backup.py` | Make a daily backup of the playlists and saved clips |
+| `backup.py` | Back up the playlists and saved clips after a change |
 | `static/app.js`, `static/js/`, `static/css/` | Connect the dashboard to native browser modules and styles. No build step is required. |
 | `static/fonts/` | The Figtree font and its license (SIL Open Font License) |
 | `deploy/govee-app.service` | systemd user service template for Linux |
@@ -505,6 +543,8 @@ edits apply the next time the scene starts.
 in the `X-Show-Version` header on the next poll to omit unchanged settings and playlists.
 Use the group's `revision` for edits or deletion. A stale or missing revision returns
 HTTP 409. Playlist changes use the entry ID, not the Govee scene ID or display name.
+`playlist_id` selects the playlist to edit; the default is the playlist in use.
+`POST /api/command` with the action `start`, `pause`, or `stop` controls all groups.
 
 ## Development and tests
 

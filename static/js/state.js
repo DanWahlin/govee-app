@@ -7,7 +7,24 @@ export let connected = false;
 
 export const group = () => data && data.groups.find((g) => g.id === selectedId);
 
-export function setSelection(id) { selectedId = id; }
+let viewedPlaylistId = null; // null = the playlist in use
+
+export function setSelection(id) {
+  selectedId = id;
+  viewedPlaylistId = null;
+}
+export const viewPlaylist = (id) => { viewedPlaylistId = id; };
+
+// Until the server restarts after an update, a group can have only one playlist.
+export const playlistsOf = (g) => (g.playlists ?? [{ id: g.playlist_id, name: "Main" }]).map((p) => {
+  const active = p.id === g.playlist_id;
+  return { ...p, active, items: active ? g.playlist : p.playlist };
+});
+
+export function shownPlaylist(g = group()) {
+  const playlists = playlistsOf(g);
+  return playlists.find((p) => p.id === viewedPlaylistId) ?? playlists.find((p) => p.active);
+}
 export function setEditing(draft) { editing = draft; }
 export function setOnline(online) { connected = online; }
 export function setSnapshot(next) {

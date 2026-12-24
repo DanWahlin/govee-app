@@ -6,7 +6,7 @@ import time
 import uuid
 
 import config
-from config import DEFAULT_STEP_SECONDS, load_config, save_config
+from config import DEFAULT_PLAYLIST_NAME, DEFAULT_STEP_SECONDS, load_config, save_config
 from effects import BLOCK_EFFECTS, EFFECTS, effect_metadata
 from follower_lan import FollowerLan
 from govee import GoveeError, has, segment_count
@@ -14,6 +14,7 @@ from lights import DETAILS_FILE, LightDetails, LightTest, check_light
 from playback import GroupShow
 from playlist import FOLLOWER_CHOICES, FOLLOWER_FIXED, PlaylistValidator, RevisionConflict
 from power import SleepInhibitor
+import seasons
 
 SCENE_CACHE_SECONDS = 600
 DAILY_LIMIT = 10000
@@ -140,6 +141,10 @@ class Hub:
                 return g
         raise KeyError("Group not found")
 
+    def items(self):
+        """The scenes of all playlists in all groups."""
+        return [item for group in self.cfg["groups"] for item in seasons.all_items(group)]
+
     # ----- groups -----
     def _start_show(self, group):
         show = GroupShow(self, group["id"])
@@ -182,9 +187,11 @@ class Hub:
         with self.lock:
             self._validate_members(leader, followers)
             slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "group"
+            playlist = seasons.new_playlist(DEFAULT_PLAYLIST_NAME)
             group = {"id": f"{slug}-{uuid.uuid4().hex[:12]}", "revision": 0, "name": name, "leader": leader,
                      "followers": list(followers), "step_seconds": DEFAULT_STEP_SECONDS,
-                     "follow_schedule": True, "playlist": []}
+                     "follow_schedule": True, "playlists": [playlist],
+                     "playlist_id": playlist["id"], "playlist": []}
             self.save({**self.cfg, "groups": [*self.cfg["groups"], group]})
             self._start_show(group)
         return group["id"]
@@ -206,13 +213,14 @@ class Hub:
             followers = body.get("followers", group["followers"])
             self._validate_members(leader, followers, group_id)
             if leader != group["leader"]:
-                kept = [p for p in group["playlist"] if self.find_scene(leader, p["kind"], p["value"])]
-                dropped = len(group["playlist"]) - len(kept)
-                group["playlist"] = kept
+                before = len(seasons.all_items(group))
+                for holder in seasons.holders(group):
+                    holder["playlist"] = [p for p in holder["playlist"] if self.find_scene(leader, p["kind"], p["value"])]
+                dropped = before - len(seasons.all_items(group))
                 if dropped:
                     events.append(f"Removed {dropped} scenes that the new lead light doesn't have")
             group["leader"], group["followers"] = leader, list(followers)
-            for item in [group, *group["playlist"]]:
+            for item in [group, *seasons.all_items(group)]:
                 for key in (*FOLLOWER_CHOICES, FOLLOWER_FIXED):
                     if key in item:
                         item[key] = ([f for f in item[key] if f in followers] if key == FOLLOWER_FIXED
@@ -232,24 +240,59 @@ class Hub:
                 raise ValueError("Invalid schedule setting")
             group["follow_schedule"] = body["follow_schedule"]
             events.append("Follow Govee schedule " + ("on" if group["follow_schedule"] else "off"))
+        if "shuffle" in body:
+            if not isinstance(body["shuffle"], bool):
+                raise ValueError("Invalid shuffle setting")
+            group["shuffle"] = body["shuffle"]
+            events.append("Shuffle " + ("on" if group["shuffle"] else "off"))
         if "playlist" in body or "playlist_edit" in body:
             if "playlist" in body and "playlist_edit" in body:
                 raise ValueError("Send a playlist or a playlist edit, not both")
-            group["playlist"] = (self.validator.apply_edit(group, body["playlist_edit"]) if "playlist_edit" in body
-                                 else self.validator.validate(group, body["playlist"]))
-            events.append("Playlist saved")
+            playlist_id = body.get("playlist_id", group["playlist_id"])
+            edited = {**group, "playlist": seasons.items_of(group, playlist_id)}
+            seasons.set_items(group, playlist_id, self.validator.apply_edit(edited, body["playlist_edit"])
+                              if "playlist_edit" in body else self.validator.validate(edited, body["playlist"]))
+            events.append(f"{seasons.find(group, playlist_id)['name']} playlist saved")
+        if "playlists_edit" in body:
+            seasons.edit_playlists(group, body["playlists_edit"], seasons.show_day())
+            if body["playlists_edit"]["op"] != "use":
+                events.append("List of playlists saved")
         with self.lock, show.lock:
             if self.group_cfg(group_id) is not previous:
                 raise RevisionConflict()
             if membership:
                 self._validate_members(leader, followers, group_id)
-            group["revision"] += 1
-            groups = [group if g is previous else g for g in self.cfg["groups"]]
-            self.save({**self.cfg, "groups": groups})
-            show.config_changed(previous, group)
-            for message in events:
-                show.add_event(message)
+            self._replace_group(show, previous, group, events)
         self.update_awake()
+
+    def _replace_group(self, show, previous, group, events=()):
+        """Save the changed group. The caller holds the config lock and the show lock."""
+        group["revision"] += 1
+        self.save({**self.cfg, "groups": [group if g is previous else g for g in self.cfg["groups"]]})
+        show.config_changed(previous, group)
+        for message in events:
+            show.add_event(message)
+        if group["playlist_id"] != previous["playlist_id"]:
+            show.add_event(f"Changed to the {seasons.find(group, group['playlist_id'])['name']} playlist")
+
+    def follow_dates(self, group_id):
+        """Change the playlist if today's date selects a different one."""
+        with self.lock:
+            previous = self.group_cfg(group_id)
+            group = previous.copy()
+            seasons.follow_dates(group, seasons.show_day())
+            if group.get("season") != previous.get("season"):
+                show = self.shows[group_id]
+                with show.lock:
+                    self._replace_group(show, previous, group)
+
+    def command_all(self, action):
+        """Start or pause the shows that can do it, or stop all of them."""
+        for show in list(self.shows.values()):
+            if action == "start" and show.status != "playing" and show.enabled_indexes():
+                show.submit({"action": "resume" if show.status == "paused" else "start"})
+            elif action == "stop" or (action == "pause" and show.status == "playing"):
+                show.submit({"action": action})
 
     def delete_group(self, group_id, revision=None):
         with self.lock:

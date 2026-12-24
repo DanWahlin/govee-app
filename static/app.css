@@ -43,14 +43,16 @@ button:disabled, select:disabled, .switch:disabled { opacity: .5; cursor: defaul
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--dot-off); display: inline-block; }
 .dot.on { background: var(--ok); }
 .dot.paused { background: var(--amber); }
-.group-options { position: relative; flex: none; }
-.group-options summary { list-style: none; }
-.group-options summary::-webkit-details-marker { display: none; }
-.group-menu {
+.all-groups { display: flex; flex: none; margin-left: auto; }
+.all-groups .btn { padding: 0 12px; }
+.menu { position: relative; flex: none; }
+.menu summary { list-style: none; }
+.menu summary::-webkit-details-marker { display: none; }
+.menu-list {
   display: grid; padding: 6px; width: 176px; position: absolute; top: calc(100% + 6px); right: -8px; z-index: 3;
   background: var(--card); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: 0 8px 24px var(--shadow);
 }
-.group-menu .btn { justify-content: flex-start; color: var(--text); }
+.menu-list .btn { justify-content: flex-start; color: var(--text); }
 
 .theme-toggle {
   position: relative; flex: none; width: 56px; height: 32px; padding: 0; border: 0; border-radius: 99px;
@@ -75,7 +77,7 @@ button:disabled, select:disabled, .switch:disabled { opacity: .5; cursor: defaul
   background: var(--raise); color: var(--danger-text);
 }
 #dashboard:disabled :is(.visual, .now, .tile) { opacity: .55; }
-#dashboard:disabled .group-options, #camera-start[inert] { opacity: .5; }
+#dashboard:disabled .menu, #camera-start[inert] { opacity: .5; }
 #feedback {
   position: fixed; z-index: 5; bottom: max(20px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
   width: max-content; max-width: calc(100% - 32px); padding: 12px 18px; border-radius: 14px; pointer-events: none;
@@ -102,7 +104,6 @@ button:disabled, select:disabled, .switch:disabled { opacity: .5; cursor: defaul
 .card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; min-height: 44px; }
 .card-title { font-size: 19px; line-height: 1.3; letter-spacing: -.01em; }
 .lights .card-head .btn, .group-options summary { margin-right: -16px; }
-.card-head .muted { margin-left: 4px; font-size: 14px; font-weight: 500; }
 
 /* Player */
 .now {
@@ -153,6 +154,11 @@ button:disabled, select:disabled, .switch:disabled { opacity: .5; cursor: defaul
 .now .notice.error { color: #ffc2c0; }
 
 /* Playlist */
+.playlist-picker { display: flex; align-items: center; min-width: 0; max-width: 100%; }
+.playlist-picker .select { min-width: 0; margin-left: 12px; }
+.playlist-picker .menu-list { right: auto; left: 0; }
+.playlist-info { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.playlist-info p { margin: 0; font-size: 14px; }
 .head-actions, #add-panel { display: flex; gap: 8px; flex-wrap: wrap; }
 #add-panel { margin: 10px 0 4px; }
 #add-scene { flex: 1; min-width: 0; max-width: none; }
@@ -259,6 +265,10 @@ button:disabled, select:disabled, .switch:disabled { opacity: .5; cursor: defaul
   .topbar, .tabs-bar { padding-inline: 16px; }
   .topbar { padding-block: 12px 8px; }
   .tabs-bar { padding-bottom: 10px; }
+  .tabs-bar { flex-wrap: wrap; }
+  .tabs { flex: 1; }
+  .all-groups { order: 1; flex-basis: 100%; gap: 6px; }
+  .all-groups .btn { flex: 1 0 auto; padding: 0 6px; font-size: 14px; background: var(--raise); color: inherit; white-space: nowrap; }
   #upgrade-notice { margin-inline: 14px; }
   .now { --glow-size: 62% 62%; display: block; padding: 22px 20px; }
   .scene-title { font-size: 34px; padding-right: 32px; }
@@ -276,6 +286,7 @@ button:disabled, select:disabled, .switch:disabled { opacity: .5; cursor: defaul
   .card { padding: 16px; }
   .row { gap: 10px; }
   .row-actions { gap: 0; }
+  .playlist-picker .menu-list { right: -8px; left: auto; }
   .head-actions { width: 100%; }
   .head-actions .btn { flex: 1; background: var(--raise); color: inherit; }
   .head-actions .btn, .color-actions .btn { padding: 0 10px; font-size: 14px; }

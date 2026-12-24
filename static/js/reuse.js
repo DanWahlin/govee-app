@@ -1,15 +1,20 @@
 import { escapeHtml, labeledSwatches, sceneKey, swatches } from "./ui.js";
-import { data } from "./state.js";
+import { data, playlistsOf } from "./state.js";
+
+const allPlaylists = () => data.groups.flatMap((g) => {
+  const playlists = playlistsOf(g);
+  return playlists.map(({ name, items }) => ({ name: playlists.length > 1 ? `${g.name} (${name})` : g.name, items }));
+});
 
 // The different values of `field` that this scene has in all playlists, without the current value.
 export function sceneOffers(item, field, current) {
   const found = new Map();
-  for (const g of data.groups) {
-    for (const other of g.playlist) {
+  for (const { name, items } of allPlaylists()) {
+    for (const other of items) {
       if (!other[field] || other.id === item.id || sceneKey(other) !== sceneKey(item)) continue;
       const key = JSON.stringify(other[field]);
       if (!found.has(key)) found.set(key, { value: other[field], groups: new Set() });
-      found.get(key).groups.add(g.name);
+      found.get(key).groups.add(name);
     }
   }
   found.delete(JSON.stringify(current));
@@ -29,10 +34,10 @@ export function drawOffers(container, offers, action, describe, use) {
   }));
 }
 
-// The groups that have playlist items other than `item`.
-export const colorSources = (item) => data.groups
-  .map((g) => ({ name: g.name, items: g.playlist.filter((other) => other.id !== item.id && other.colors.length) }))
-  .filter((g) => g.items.length);
+// The playlists that have items other than `item`.
+export const colorSources = (item) => allPlaylists()
+  .map(({ name, items }) => ({ name, items: items.filter((other) => other.id !== item.id && other.colors.length) }))
+  .filter(({ items }) => items.length);
 
 export function drawColorSources(container, item, use) {
   container.replaceChildren(...colorSources(item).flatMap((g) => {

@@ -5,16 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Light Shows</title>
   <link rel="icon" type="image/svg+xml" href="/light-shows.svg">
+  <link rel="apple-touch-icon" href="/icon-180.png">
   <meta name="theme-color" content="#0f1631">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Light Shows">
   <script>
     try { document.documentElement.dataset.theme = localStorage.getItem("theme") === "light" ? "light" : "dark"; }
     catch { document.documentElement.dataset.theme = "dark"; }
   </script>
   <link rel="preload" href="/fonts/figtree.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/themes.css?v=31">
-  <link rel="stylesheet" href="/css/controls.css?v=31">
-  <link rel="stylesheet" href="/css/editor.css?v=31">
-  <link rel="stylesheet" href="/app.css?v=31">
+  <link rel="stylesheet" href="/css/themes.css?v=32">
+  <link rel="stylesheet" href="/css/controls.css?v=32">
+  <link rel="stylesheet" href="/css/editor.css?v=32">
+  <link rel="stylesheet" href="/app.css?v=32">
 </head>
 <body>
   <header class="topbar">
@@ -44,12 +48,23 @@
   <fieldset id="dashboard" aria-label="Light show controls" disabled>
   <nav class="tabs-bar" aria-label="Groups" hidden>
     <div id="tabs" class="tabs"></div>
-    <details class="group-options">
+    <div id="all-groups" class="all-groups" role="group" aria-label="All groups" hidden>
+      <button id="btn-start-all" class="btn btn-quiet">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg>Start all
+      </button>
+      <button id="btn-pause-all" class="btn btn-quiet">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4.5h4.2v15H6zm7.8 0H18v15h-4.2z"/></svg>Pause all
+      </button>
+      <button id="btn-stop-all" class="btn btn-quiet" title="Stop all shows and turn off all lights">
+        <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v8M7 6.8a7.5 7.5 0 1 0 10 0"/></svg>All off
+      </button>
+    </div>
+    <details class="menu group-options">
       <summary class="btn btn-quiet">
         <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>
         <span>Group options</span>
       </summary>
-      <div class="group-menu">
+      <div class="menu-list">
         <button id="btn-edit-group" class="btn btn-quiet">Edit group</button>
         <button id="btn-new-group" class="btn btn-quiet">New group</button>
       </div>
@@ -97,13 +112,29 @@
 
     <section class="card playlist" aria-labelledby="playlist-title">
       <div class="card-head">
-        <h2 id="playlist-title" class="card-title">Playlist <span id="playlist-count" class="muted"></span></h2>
+        <div class="playlist-picker">
+          <h2 id="playlist-title" class="card-title">Playlist</h2>
+          <select id="playlist-select" class="select" aria-label="Playlist to show"></select>
+          <details id="playlist-options" class="menu">
+            <summary class="btn btn-icon btn-quiet" title="Playlist options" aria-label="Playlist options">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+            </summary>
+            <div class="menu-list">
+              <button id="btn-edit-playlist" class="btn btn-quiet">Name and dates</button>
+              <button id="btn-new-playlist" class="btn btn-quiet">New playlist</button>
+            </div>
+          </details>
+        </div>
         <div class="head-actions">
           <button id="btn-capture-all" class="btn btn-quiet" hidden>Colors from video</button>
           <button id="btn-add-scene" class="btn" aria-expanded="false" aria-controls="add-panel">
             <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add scene
           </button>
         </div>
+      </div>
+      <div id="playlist-info" class="playlist-info">
+        <p class="muted"><span id="playlist-count"></span> <span id="playlist-use"></span></p>
+        <button id="btn-use-playlist" class="btn btn-primary" hidden>Use this playlist</button>
       </div>
       <div id="add-panel" hidden>
         <select id="add-scene" class="select" aria-label="Scene to add"><option>Loading scenes…</option></select>
@@ -143,6 +174,13 @@
             <span class="muted small block">Start and stop when the lead light turns on or off</span>
           </span>
           <input id="follow" type="checkbox" class="switch">
+        </label>
+        <label class="field toggle-row">
+          <span>
+            <span class="label">Shuffle</span>
+            <span class="muted small block">Play all scenes in a random order, then make a new order</span>
+          </span>
+          <input id="shuffle" type="checkbox" class="switch">
         </label>
       </section>
 
@@ -244,6 +282,53 @@
         <span class="spacer"></span>
         <button type="button" class="btn" data-close>Cancel</button>
         <button type="submit" id="btn-save-group" class="btn btn-primary">Create group</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="playlist-dialog" class="dialog" aria-labelledby="playlist-dialog-title">
+    <form id="playlist-form" method="dialog">
+      <div class="dialog-head">
+        <h2 id="playlist-dialog-title"></h2>
+        <button type="button" class="btn btn-icon btn-quiet playlist-close" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4z"/></svg>
+        </button>
+      </div>
+      <label class="field">
+        <span class="label">Name</span>
+        <input id="playlist-name" class="input" maxlength="40" placeholder="For example, Christmas" required>
+      </label>
+      <label id="playlist-copy-field" class="field">
+        <span class="label">Scenes</span>
+        <select id="playlist-copy" class="select select-full"></select>
+      </label>
+      <label class="toggle-row">
+        <span>
+          <span class="label">Use by date</span>
+          <span class="muted small block">Start this playlist on the same dates each year</span>
+        </span>
+        <input id="playlist-dated" type="checkbox" class="switch" aria-controls="playlist-dates">
+      </label>
+      <div id="playlist-dates" hidden>
+        <fieldset class="date-field">
+          <legend class="label">First day</legend>
+          <select id="start-month" class="select" aria-label="First month"></select>
+          <select id="start-day" class="select" aria-label="First day"></select>
+        </fieldset>
+        <fieldset class="date-field">
+          <legend class="label">Last day</legend>
+          <select id="end-month" class="select" aria-label="Last month"></select>
+          <select id="end-day" class="select" aria-label="Last day"></select>
+        </fieldset>
+        <p class="muted small">The playlist changes at 4 AM, or now if today is in these dates. After the last day, a playlist without dates starts.</p>
+      </div>
+      <p id="playlist-delete-note" class="muted small">To delete this playlist, use a different playlist first.</p>
+      <div id="playlist-error" class="notice error" role="alert" hidden></div>
+      <div class="dialog-actions">
+        <button type="button" id="btn-delete-playlist" class="btn btn-ghost-danger">Delete playlist</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn playlist-close">Cancel</button>
+        <button type="submit" id="btn-save-playlist" class="btn btn-primary"></button>
       </div>
     </form>
   </dialog>
@@ -358,6 +443,6 @@
     </fieldset>
   </template>
 
-  <script type="module" src="/app.js?v=39"></script>
+  <script type="module" src="/app.js?v=40"></script>
 </body>
 </html>

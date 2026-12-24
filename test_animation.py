@@ -18,7 +18,7 @@ import av
 import account
 from account import Account, AccountError
 from app import Server
-from backup import KEEP_BACKUPS, daily_backup
+from backup import KEEP_BACKUPS, back_up_changes
 from PIL import Image
 
 from animation import _distinct, analyze, cue_at, save_clip, validate_timeline
@@ -28,6 +28,7 @@ from playlist import RevisionConflict
 from govee import GoveeError, request_wait
 from follower_lan import FollowerLan, _block_packet
 from captures import item_capture
+from seasons import all_items, show_day
 from effects import effect_frame
 from lights import LightDetails
 from power import SleepInhibitor, inhibit_command
@@ -150,6 +151,11 @@ def tabletop_hub(path):
                                     "followers": [ICICLES, PERMANENT]})
         hub.update_group(group_id, {"follow_schedule": False, "playlist": sample_playlist()})
     return hub
+
+
+def tabletop_hub_without_threads(path):
+    with patch.object(Hub, "_start_show", lambda hub, group: hub.shows.update({group["id"]: GroupShow(hub, group["id"])})):
+        return tabletop_hub(path)
 
 
 class AnalyzeTests(unittest.TestCase):
@@ -352,39 +358,205 @@ class BackupTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Record it again"):
                 self.save_capture(bad)
 
-    def test_daily_backup_keeps_deleted_videos_and_removes_only_unused_ones(self):
+    def back_up(self, hour):
+        back_up_changes(self.hub, datetime.datetime(2026, 12, 23) + datetime.timedelta(hours=hour))
+        return sorted(f.name for f in (self.folder / "backups").iterdir())
+
+    def rename_group(self, name):
+        self.hub.update_group(self.show.id, {"name": name})
+
+    def test_backup_is_made_only_after_a_change(self):
+        self.assertEqual(self.back_up(9), ["2026-12-23_0900"])
+        self.assertEqual(self.back_up(10), ["2026-12-23_0900"])
+        self.rename_group("Changed")
+        self.assertEqual(self.back_up(11), ["2026-12-23_0900", "2026-12-23_1100"])
+        self.assertEqual(self.back_up(48), ["2026-12-23_0900", "2026-12-23_1100"])
+        names = [json.loads((self.folder / "backups" / f"2026-12-23_{t}" / "config.json").read_text())["groups"][0]["name"]
+                 for t in ("0900", "1100")]
+        self.assertNotEqual(names[0], "Changed")
+        self.assertEqual(names[1], "Changed")
+
+    def test_backup_from_the_first_version_is_used(self):
+        self.back_up(9)
+        folder = self.folder / "backups"
+        (folder / "2026-12-23_0900").rename(folder / "2026-12-23")
+        self.assertEqual(self.back_up(10), ["2026-12-23"])
+        self.rename_group("Changed")
+        self.assertEqual(self.back_up(11), ["2026-12-23", "2026-12-23_1100"])
+        self.assertEqual(self.back_up(12), ["2026-12-23", "2026-12-23_1100"])
+
+    def test_backup_keeps_deleted_videos_and_cleanup_removes_only_unused_ones(self):
         self.item["legacy_capture"] = True
         legacy = self.record("color-sweep.mp4", days_old=90)
         waiting = self.record(f"{self.item['id']}-0123abcd.mp4")
         unused = self.record("deleted-scene.webm", days_old=2)
-        day = datetime.date(2026, 12, 23)
-        daily_backup(self.hub, day)
-        saved = self.folder / "backups" / "2026-12-23"
+        self.back_up(9)
+        saved = self.folder / "backups" / "2026-12-23_0900" / "captures"
         self.assertEqual({f.name for f in self.captures.iterdir()}, {legacy.name, waiting.name})
-        self.assertEqual({f.name for f in (saved / "captures").iterdir()}, {legacy.name, waiting.name, unused.name})
-        self.assertEqual((saved / "captures" / unused.name).read_bytes(), unused.name.encode())
-        config = (saved / "config.json").read_text()
-        self.assertEqual(json.loads(config)["groups"][0]["id"], self.show.id)
-        self.hub.update_group(self.show.id, {"name": "Changed"})
-        daily_backup(self.hub, day)
-        self.assertEqual((saved / "config.json").read_text(), config)
+        self.assertEqual({f.name for f in saved.iterdir()}, {legacy.name, waiting.name, unused.name})
+        self.assertEqual((saved / unused.name).read_bytes(), unused.name.encode())
+        os.utime(waiting, (time.time() - 2 * 86400,) * 2)
+        self.assertEqual(self.back_up(10), ["2026-12-23_0900"])
+        self.assertEqual({f.name for f in self.captures.iterdir()}, {legacy.name})
 
     def test_failed_backup_removes_no_videos(self):
         unused = self.record("deleted-scene.webm", days_old=2)
         with patch("backup.os.link", side_effect=OSError), patch("backup.shutil.copy2", side_effect=OSError("Disk full")), \
                 self.assertRaises(OSError):
-            daily_backup(self.hub, datetime.date(2026, 12, 23))
+            self.back_up(9)
         self.assertTrue(unused.exists())
-        self.assertFalse((self.folder / "backups" / "2026-12-23").exists())
+        self.assertEqual([f.name for f in (self.folder / "backups").iterdir()], ["partial"])
+        self.assertEqual(self.back_up(10), ["2026-12-23_1000"])
 
     def test_old_backups_are_removed(self):
-        first = datetime.date(2026, 12, 1)
         mine = self.folder / "backups" / "my copy"
         mine.mkdir(parents=True)
-        days = [first + datetime.timedelta(days=n) for n in range(KEEP_BACKUPS + 2)]
-        for day in days:
-            daily_backup(self.hub, day)
-        self.assertEqual({f.name for f in mine.parent.iterdir()}, {mine.name, *(d.isoformat() for d in days[2:])})
+        for hour in range(KEEP_BACKUPS + 2):
+            self.rename_group(f"Change {hour}")
+            names = self.back_up(hour)
+        self.assertEqual(len(names), KEEP_BACKUPS + 1)
+        self.assertEqual((names[0], names[-1]), ("2026-12-23_0200", mine.name))
+
+
+class SeasonTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        captures = patch("captures.CAPTURES", self.folder)
+        captures.start()
+        self.addCleanup(captures.stop)
+        self.day = datetime.date(2026, 6, 1)
+        today = patch("seasons.show_day", lambda: self.day)
+        today.start()
+        self.addCleanup(today.stop)
+        self.hub = tabletop_hub_without_threads(self.folder / "config.json")
+        self.show = next(iter(self.hub.shows.values()))
+
+    def edit(self, **edit):
+        self.hub.update_group(self.show.id, {"playlists_edit": edit})
+        return self.show.cfg["playlists"][-1]["id"]
+
+    def add(self, name, start=None, end=None):
+        return self.edit(op="add", name=name, start=start, end=end, copy=self.show.cfg["playlists"][0]["id"])
+
+    def used_on(self, month, day, year=2026):
+        self.day = datetime.date(year, month, day)
+        self.hub.follow_dates(self.show.id)
+        cfg = self.show.cfg
+        return next(p["name"] for p in cfg["playlists"] if p["id"] == cfg["playlist_id"])
+
+    def test_dates_select_the_playlist_each_year(self):
+        self.add("Halloween", "10-01", "10-31")
+        self.add("Christmas", "11-25", "01-05")
+        used = [self.used_on(*day) for day in ((9, 30), (10, 1), (10, 31), (11, 1), (11, 25), (12, 31), (1, 5, 2027),
+                                               (1, 6, 2027), (10, 1, 2027))]
+        self.assertEqual(used, ["Main", "Halloween", "Halloween", "Main", "Christmas", "Christmas", "Christmas",
+                                "Main", "Halloween"])
+
+    def test_show_after_midnight_keeps_its_day(self):
+        days = [show_day(datetime.datetime(2026, 11, 1, *time)).day for time in ((3, 59), (4, 0))]
+        self.assertEqual(days, [31, 1])
+
+    def test_config_with_one_playlist_is_migrated(self):
+        path = self.folder / "config.json"
+        saved = json.loads(path.read_text())
+        items = saved["groups"][0]["playlist"]
+        for key in ("playlists", "playlist_id"):
+            del saved["groups"][0][key]
+        path.write_text(json.dumps(saved))
+        group = tabletop_hub_without_threads(path).cfg["groups"][0]
+        self.assertEqual((group["playlist"], group["playlists"]), (items, [{"id": group["playlist_id"], "name": "Main"}]))
+        self.assertEqual(json.loads(path.read_text())["groups"][0]["playlists"], group["playlists"])
+
+    def test_choice_by_hand_stays_until_the_dates_select_a_different_playlist(self):
+        self.add("Halloween", "10-01", "10-31")
+        christmas = self.add("Christmas", "12-01", "12-31")
+        self.used_on(10, 1)
+        self.edit(op="use", id=christmas)
+        self.assertEqual(self.used_on(10, 2), "Christmas")
+        self.assertEqual(self.used_on(11, 1), "Main")
+        self.edit(op="use", id=christmas)
+        self.assertEqual(self.used_on(11, 2), "Christmas")
+
+    def test_playlist_without_scenes_is_not_used(self):
+        empty = self.edit(op="add", name="Empty", start="10-01", end="10-31")
+        self.assertEqual(self.used_on(10, 1), "Main")
+        with self.assertRaisesRegex(ValueError, "turn on a scene in Empty"):
+            self.edit(op="use", id=empty)
+        self.hub.update_group(self.show.id, {"playlist_id": empty, "playlist_edit": {
+            "op": "add", "item": sample_playlist()[0]}})
+        self.assertEqual(self.used_on(10, 2), "Empty")
+
+    def test_invalid_playlist_edits_are_rejected(self):
+        christmas = self.add("Christmas", "11-25", "01-05")
+        saved = deepcopy(self.hub.cfg)
+        for message, edit in (
+                ("overlap", {"op": "add", "name": "New Year", "start": "01-01", "end": "01-02"}),
+                ("overlap", {"op": "add", "name": "Winter", "start": "11-01", "end": "03-01"}),
+                ("start date and an end date", {"op": "add", "name": "Half", "start": "02-01"}),
+                ("in the calendar", {"op": "update", "id": christmas, "name": "Bad", "start": "02-30", "end": "03-01"}),
+                ("a name", {"op": "add", "name": " "}),
+                ("in use", {"op": "remove", "id": self.show.cfg["playlist_id"]}),
+                ("Unknown playlist", {"op": "use", "id": "missing"}),
+                ("Unknown playlist", {"op": "add", "name": "Copy", "copy": "missing"}),
+                ("Invalid playlist operation", {"op": "other"}), ("Invalid playlist edit", None)):
+            with self.subTest(edit=edit), self.assertRaisesRegex(ValueError, message):
+                self.hub.update_group(self.show.id, {"playlists_edit": edit})
+        self.assertEqual(self.hub.cfg, saved)
+
+    def test_edit_of_another_playlist_does_not_change_the_lights(self):
+        other = self.add("Christmas")
+        self.show.play(0, True)
+        active = self.show.cfg["playlist"]
+        item = self.show.cfg["playlists"][-1]["playlist"][0]
+        self.hub.update_group(self.show.id, {"playlist_id": other, "playlist_edit": {
+            "op": "update", "items": [{"id": item["id"], "colors": ["#123456"]}]}})
+        self.assertEqual(self.show.cfg["playlists"][-1]["playlist"][0]["colors"], ["#123456"])
+        self.assertEqual(self.show.cfg["playlist"], active)
+        self.assertTrue(self.show.commands.empty())
+        self.edit(op="remove", id=other)
+        self.assertEqual(len(self.show.cfg["playlists"]), 1)
+
+    def test_new_playlist_starts_from_its_first_scene_and_a_pause_stays(self):
+        christmas = self.add("Christmas")
+        self.show.play(1, True)
+        self.show.handle({"action": "pause"})
+        self.edit(op="use", id=christmas)
+        self.show.handle(self.show.commands.get_nowait())
+        self.assertEqual((self.show.status, self.show.index), ("paused", 0))
+        self.assertIn(self.show.snapshot()["current"]["id"], {i["id"] for i in self.show.cfg["playlist"]})
+
+    def test_playlist_change_while_the_show_starts_does_not_cancel_the_start(self):
+        christmas = self.add("Christmas")
+        with patch.object(self.show, "start_scene", side_effect=lambda *_: self.edit(op="use", id=christmas)):
+            self.show.play(0, True)
+        self.assertEqual(self.show.status, "idle")
+        self.show.handle(self.show.commands.get_nowait())
+        self.assertEqual(self.show.status, "playing")
+
+    def test_videos_of_all_playlists_are_kept(self):
+        item = self.show.cfg["playlist"][0]
+        video = self.folder / f"{item['id']}.mp4"
+        video.write_bytes(b"video")
+        os.utime(video, (time.time() - 2 * 86400,) * 2)
+        self.add("Christmas")
+        copied = self.show.cfg["playlists"][-1]["playlist"][0]
+        self.assertNotEqual(copied["id"], item["id"])
+        self.hub.update_group(self.show.id, {"playlist_edit": {"op": "remove", "id": item["id"]}})
+        back_up_changes(self.hub, datetime.datetime(2026, 12, 23))
+        self.assertEqual(item_capture(copied), video)
+
+    def test_removed_follower_and_lead_scenes_leave_every_playlist(self):
+        self.hub.update_group(self.show.id, {"playlist_edit": {"op": "update", "items": [
+            {"id": self.show.cfg["playlist"][0]["id"], "follower_effects": {ICICLES: "blocks-right"}}]}})
+        self.add("Christmas")
+        self.assertEqual(sum("follower_effects" in item for item in all_items(self.show.cfg)), 2)
+        self.hub.update_group(self.show.id, {"followers": [PERMANENT]})
+        self.assertFalse(any("follower_effects" in item for item in all_items(self.show.cfg)))
+        with patch.object(self.hub, "find_scene", return_value=None):
+            self.hub.update_group(self.show.id, {"leader": ICICLES})
+        self.assertEqual(all_items(self.show.cfg), [])
 
 
 class PlaybackTests(unittest.TestCase):
@@ -692,6 +864,39 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(self.show.index, 1)
         self.assertEqual([c for c in self.cloud.calls if c[1] == NET], [("scene", NET, 2)])
         self.assertEqual([c["action"] for c in self.show.commands.queue], ["pause", "next"])
+
+    def test_shuffle_plays_every_scene_once_before_a_repeat(self):
+        scenes = [{**scene, "colors": [f"#00000{n}"]} for n in range(3) for scene in sample_playlist()]
+        self.hub.update_group(self.group_id, {"shuffle": True, "playlist": scenes})
+        self.hub.update_group(self.group_id, {"playlist_edit": {"op": "update", "items": [
+            {"id": self.show.cfg["playlist"][3]["id"], "enabled": False}]}})
+        self.show.handle({"action": "start"})
+        played = [self.show.index]
+        for _ in range(40):
+            upcoming = self.show.snapshot(compact=True)["next"]
+            self.show.advance()
+            self.assertEqual(self.show.index, upcoming)
+            played.append(self.show.index)
+        self.assertEqual(set(played[:5]), {0, 1, 2, 4, 5})
+        self.assertTrue(all(a != b and a != c for a, b, c in zip(played, played[1:], played[2:])))
+        self.assertGreater(len({tuple(played[i:i + 5]) for i in range(0, 40, 5)}), 1)
+        self.show.handle({"action": "prev"})
+        self.assertEqual(self.show.index, played[-2])
+        with self.assertRaisesRegex(ValueError, "Invalid shuffle"):
+            self.hub.update_group(self.group_id, {"shuffle": "yes"})
+
+    def test_command_for_all_groups(self):
+        second = GroupShow(self.hub, self.group_id)
+        third = GroupShow(self.hub, self.group_id)
+        self.hub.shows.update(second=second, third=third)
+        self.show.status, second.status, third.status = "playing", "paused", "idle"
+        shows = (self.show, second, third)
+        for action, expected in (("start", [None, "resume", "start"]), ("pause", ["pause", None, None]),
+                                 ("stop", ["stop"] * 3)):
+            with self.subTest(action=action):
+                self.hub.command_all(action)
+                self.assertEqual([None if s.commands.empty() else s.commands.get_nowait()["action"] for s in shows],
+                                 expected)
 
     def save_timeline(self, enabled):
         playlist = sample_playlist()

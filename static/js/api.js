@@ -1,5 +1,5 @@
 import { $, editorDialog, flashError } from "./ui.js";
-import { selectedId, editing, connected, group } from "./state.js";
+import { selectedId, editing, connected, group, shownPlaylist } from "./state.js";
 
 let apply, setConnected;
 
@@ -56,8 +56,8 @@ export async function act(path, body, { onError = flashError } = {}) {
 
 export const groupPath = (suffix = "") => `/api/groups/${encodeURIComponent(selectedId)}${suffix}`;
 export const command = (action, extra = {}) => act(groupPath("/command"), { action, ...extra });
-export const updateGroup = (body) => act(groupPath(), { revision: editing?.revision ?? group().revision, ...body });
-export const savePlaylist = (edit) => updateGroup({ playlist_edit: edit });
+export const updateGroup = (body, options) => act(groupPath(), { revision: editing?.revision ?? group().revision, ...body }, options);
+export const savePlaylist = (edit) => updateGroup({ playlist_id: shownPlaylist().id, playlist_edit: edit });
 
 export function scenesFor(leaderId) {
   if (!sceneCache.has(leaderId)) {

@@ -93,4 +93,9 @@
 #lights-message { position: sticky; bottom: 12px; background-color: var(--card); }
 .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 20px; }
 .dialog .field { display: block; margin-bottom: 18px; }
+.date-field { display: flex; flex-wrap: wrap; gap: 0 8px; }
+.date-field legend { padding: 0; }
+.date-field .select:first-of-type { flex: 1; max-width: none; }
+#playlist-dates { margin-top: 18px; }
+#playlist-dates p, #playlist-delete-note { margin: 0; }
 .offline-message { margin: 0 0 14px; }

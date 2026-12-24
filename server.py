@@ -1,4 +1,5 @@
 """Local HTTP interface for Light Shows."""
+import gzip
 import json
 import logging
 import os
@@ -21,6 +22,8 @@ log = logging.getLogger("shows")
 STATIC = ROOT / "static"
 
 COMMANDS = {"start", "stop", "next", "prev", "goto", "pause", "resume"}
+COMMANDS_FOR_ALL = {"start", "stop", "pause"}
+GZIP_MIN_BYTES = 8 * 1024
 
 
 def make_handler(hub):
@@ -35,6 +38,9 @@ def make_handler(hub):
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
+            if len(body) >= GZIP_MIN_BYTES and "gzip" in self.headers.get("Accept-Encoding", ""):
+                body = gzip.compress(body, compresslevel=5)
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -56,9 +62,7 @@ def make_handler(hub):
                 if url.path == "/api/state":
                     return self.send_json(hub.snapshot(self.headers.get("X-Show-Version")))
                 if url.path == "/api/captures":
-                    saved = [item["id"] for group in hub.cfg["groups"] for item in group["playlist"]
-                             if item_capture(item)]
-                    return self.send_json({"saved": saved})
+                    return self.send_json({"saved": [item["id"] for item in hub.items() if item_capture(item)]})
                 if url.path == "/api/scenes":
                     device_id = parse_qs(url.query).get("device", [""])[0]
                     if device_id not in hub.devices:
@@ -73,7 +77,8 @@ def make_handler(hub):
             if STATIC not in file.parents or not file.is_file():
                 return self.send_error(HTTPStatus.NOT_FOUND)
             types = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
-                     ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".woff2": "font/woff2"}
+                     ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+                     ".woff2": "font/woff2"}
             body = file.read_bytes()
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", types.get(file.suffix, "application/octet-stream"))
@@ -156,6 +161,10 @@ def make_handler(hub):
                     show.submit(cmd)
                 elif len(parts) == 4 and parts[:2] == ["api", "groups"] and parts[3] == "delete":
                     hub.delete_group(parts[2], body["revision"])
+                elif parts == ["api", "command"]:
+                    if body.get("action") not in COMMANDS_FOR_ALL:
+                        raise ValueError("Unknown action")
+                    hub.command_all(body["action"])
                 elif parts == ["api", "devices", "refresh"]:
                     hub.refresh_devices()
                     hub.update_details()
@@ -187,7 +196,7 @@ def make_handler(hub):
 
         def analyze_saved(self, query):
             key = captures.capture_name(query)
-            item = next((p for g in hub.cfg["groups"] for p in g["playlist"] if p["id"] == key), None) if hub else None
+            item = next((p for p in hub.items() if p["id"] == key), None) if hub else None
             source = item_capture(item) if item else saved_capture(query)
             if not source:
                 return self.send_json({"error": "No saved video for this item."}, HTTPStatus.NOT_FOUND)

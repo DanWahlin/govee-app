@@ -8,10 +8,12 @@ import uuid
 from pathlib import Path
 
 from animation import parse_color
+from seasons import all_items, new_playlist
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.json"
 DEFAULT_STEP_SECONDS = 60
+DEFAULT_PLAYLIST_NAME = "Main"
 LAN_ANIMATION_ENABLED = True
 log = logging.getLogger("shows")
 
@@ -28,7 +30,11 @@ def load_config(path, devices, find_scene):
         if "revision" not in group:
             group["revision"] = 0
             migrated = True
-        for item in group["playlist"]:
+        if "playlists" not in group:
+            group["playlists"] = [new_playlist(DEFAULT_PLAYLIST_NAME)]
+            group["playlist_id"] = group["playlists"][0]["id"]
+            migrated = True
+        for item in all_items(group):
             if not item.get("id") or item["id"] in seen:
                 item["id"] = uuid.uuid4().hex
                 item["legacy_capture"] = True

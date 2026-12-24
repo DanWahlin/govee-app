@@ -3,10 +3,9 @@ import logging
 import re
 import time
 import uuid
+from pathlib import Path
 
-from config import ROOT
-
-CAPTURES = ROOT / "captures"
+CAPTURES = Path(__file__).resolve().parent / "captures"
 CAPTURE_TYPES = {".webm": "video/webm", ".mp4": "video/mp4"}
 UNSAVED_SECONDS = 24 * 3600
 log = logging.getLogger("shows")

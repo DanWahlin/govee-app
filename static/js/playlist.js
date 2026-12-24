@@ -1,14 +1,14 @@
 import { $, feedback, fmtLength, paletteGradient, sceneKey, sceneOptions, togglePanel } from "./ui.js";
-import { data, selectedId, group } from "./state.js";
+import { data, selectedId, group, shownPlaylist } from "./state.js";
 import { command, savePlaylist, busy, scenesFor } from "./api.js";
 import { openEditor } from "./scene-editor.js";
 
 let playlistKey = "";
 export let rowDrag = null;
 
-async function renderSceneOptions(g) {
+async function renderSceneOptions(g, items) {
   const select = $("#add-scene");
-  const existing = new Set(g.playlist.map(sceneKey));
+  const existing = new Set(items.map(sceneKey));
   const key = JSON.stringify([g.leader.id, [...existing].sort()]);
   if (select.dataset.key === key) return;
   const sameLeader = select.dataset.leader === g.leader.id;
@@ -33,37 +33,38 @@ async function renderSceneOptions(g) {
   }
 }
 
-function playlistSummary(g) {
-  const enabled = g.playlist.filter((item) => item.enabled);
-  if (!enabled.length) return g.playlist.length ? `0 of ${g.playlist.length} scenes` : "";
+function playlistSummary(g, items) {
+  const enabled = items.filter((item) => item.enabled);
+  if (!enabled.length) return items.length ? `0 of ${items.length} scenes` : "No scenes";
   const total = enabled.reduce((sum, item) => sum + (item.length_seconds || g.step_seconds), 0);
-  const count = enabled.length < g.playlist.length ? `${enabled.length} of ${g.playlist.length}` : enabled.length;
-  return `${count} scene${g.playlist.length === 1 ? "" : "s"}, ${fmtLength(total)}`;
+  const count = enabled.length < items.length ? `${enabled.length} of ${items.length}` : enabled.length;
+  return `${count} scene${items.length === 1 ? "" : "s"}, ${fmtLength(total)}`;
 }
 
 export function renderPlaylist(g) {
-  renderSceneOptions(g);
-  $("#playlist-count").textContent = playlistSummary(g);
-  $("#btn-capture-all").hidden = !data.animation_prototype || !g.playlist.length
+  const { id, active, items } = shownPlaylist(g);
+  renderSceneOptions(g, items);
+  $("#playlist-count").textContent = playlistSummary(g, items);
+  $("#btn-capture-all").hidden = !active || !data.animation_prototype || !items.length
     || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined";
-  const key = `${g.id}:${g.revision}`;
+  const key = `${g.id}:${g.revision}:${id}:${active}`;
   const list = $("#playlist");
   if (key === playlistKey) {
-    markCurrentScene(g);
+    markCurrentScene(g, active);
     return;
   }
   cancelRowDrag();
   playlistKey = key;
 
   list.innerHTML = "";
-  $("#playlist-empty").hidden = g.playlist.length > 0;
+  $("#playlist-empty").hidden = items.length > 0;
   const tpl = $("#row-template");
-  g.playlist.forEach((item, i) => {
+  items.forEach((item, i) => {
     const row = tpl.content.firstElementChild.cloneNode(true);
     row.classList.toggle("disabled", !item.enabled);
     const handle = row.querySelector(".act-reorder");
-    handle.disabled = g.playlist.length < 2;
-    handle.setAttribute("aria-label", `Reorder ${item.name}, ${i + 1} of ${g.playlist.length}`);
+    handle.disabled = items.length < 2;
+    handle.setAttribute("aria-label", `Reorder ${item.name}, ${i + 1} of ${items.length}`);
     handle.addEventListener("pointerdown", (e) => startRowDrag(e, row, i));
     handle.addEventListener("keydown", (e) => {
       if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
@@ -93,6 +94,7 @@ export function renderPlaylist(g) {
     });
     const play = row.querySelector(".act-play");
     play.setAttribute("aria-label", `Play ${item.name}`);
+    play.disabled = !active;
     play.style.backgroundImage = paletteGradient(item.colors);
     play.addEventListener("click", () => command("goto", { item_id: item.id, index: i }));
     const edit = row.querySelector(".act-edit");
@@ -100,11 +102,11 @@ export function renderPlaylist(g) {
     edit.addEventListener("click", () => openEditor(item, i));
     list.appendChild(row);
   });
-  markCurrentScene(g);
+  markCurrentScene(g, active);
 }
 
-function markCurrentScene(g) {
-  const current = g.status !== "idle" && g.index != null ? $("#playlist").children[g.index] : null;
+function markCurrentScene(g, active) {
+  const current = active && g.status !== "idle" && g.index != null ? $("#playlist").children[g.index] : null;
   const previous = $("#playlist .current");
   if (previous && previous !== current) {
     previous.classList.remove("current", "paused");
@@ -121,10 +123,11 @@ function markCurrentScene(g) {
 
 async function moveScene(from, to) {
   const g = group();
-  if (from === to || to < 0 || to >= g.playlist.length) return false;
-  const item = g.playlist[from];
+  const { items } = shownPlaylist(g);
+  if (from === to || to < 0 || to >= items.length) return false;
+  const item = items[from];
   if (!await savePlaylist({ op: "move", id: item.id, to }) || selectedId !== g.id) return false;
-  feedback(`${item.name} moved to ${to + 1} of ${g.playlist.length}.`);
+  feedback(`${item.name} moved to ${to + 1} of ${items.length}.`);
   return true;
 }
 
@@ -238,7 +241,7 @@ $("#btn-add").addEventListener("click", async () => {
   const scenes = await scenesFor(g.leader.id);
   const scene = scenes[Number($("#add-scene").value)];
   if (!scene || selectedId !== g.id) return;
-  if (g.playlist.some((p) => sceneKey(p) === sceneKey(scene)) &&
+  if (shownPlaylist().items.some((p) => sceneKey(p) === sceneKey(scene)) &&
       !confirm(`${scene.name} is already in the playlist. Add it again?`)) {
     $("#add-scene").focus();
     return;

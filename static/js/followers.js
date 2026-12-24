@@ -11,6 +11,7 @@ async function saveSetting(changes) {
   } else {
     $("#duration").value = String(group().step_seconds);
     $("#follow").checked = group().follow_schedule;
+    $("#shuffle").checked = group().shuffle;
     renderFollowerDefaults(group(), true);
   }
 }
@@ -157,3 +158,4 @@ export function timelineFollowers(g, draft) {
 
 $("#duration").addEventListener("change", (e) => saveSetting({ step_seconds: Number(e.target.value) }));
 $("#follow").addEventListener("change", (e) => saveSetting({ follow_schedule: e.target.checked }));
+$("#shuffle").addEventListener("change", (e) => saveSetting({ shuffle: e.target.checked }));

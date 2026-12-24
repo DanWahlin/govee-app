@@ -1,6 +1,6 @@
 import { labeledSwatches } from "./ui.js";
 import { drawOffers, sceneOffers } from "./reuse.js";
-import { data, editing, group } from "./state.js";
+import { data, editing, group, shownPlaylist } from "./state.js";
 import { analyzeClip } from "./api.js";
 import { timelineFollowers } from "./followers.js";
 import { openCamera } from "./camera.js";
@@ -64,8 +64,8 @@ export function buildMotionEditor(editor, draft, buildEditor) {
   status.textContent = draft.motionStatus || "";
   status.classList.toggle("error", !!draft.motionError);
   const cameraButton = panel.querySelector(".act-camera");
-  // Camera capture starts a saved playlist item by ID.
-  cameraButton.hidden = draft.index === null || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined";
+  // Camera capture plays a saved item of the playlist in use.
+  cameraButton.hidden = draft.index === null || !shownPlaylist().active || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined";
   upload.disabled = cameraButton.disabled = !!draft.analysis;
   upload.addEventListener("click", () => input.click());
   cameraButton.addEventListener("click", () => openCamera(draft, buildEditor));

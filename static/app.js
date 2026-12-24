@@ -1,23 +1,19 @@
 import { $, feedback, fmt, escapeHtml, showNotice, lengthOptions, togglePanel } from "./js/ui.js";
 import { data, receivedAt, selectedId, editing, connected, group, setSelection, setOnline, setSnapshot } from "./js/state.js";
-import { api, command, busy, requestVersion, connectApi } from "./js/api.js";
+import { act, api, command, busy, requestVersion, connectApi } from "./js/api.js";
 import { renderLights, updatePreview } from "./js/light-preview.js";
 import { renderPlaylist, cancelRowDrag, rowDrag, closeAddPanel } from "./js/playlist.js";
 import { updateEditor, buildEditor, canDiscardEdits, hasUnsavedEdits, discardEditor } from "./js/scene-editor.js";
 import { renderFollowerDefaults } from "./js/followers.js";
 import { renderLightDetails } from "./js/lights.js";
+import { renderPlaylistPicker } from "./js/playlists.js";
 import "./js/groups.js";
 import "./js/theme.js";
 
 const STATUS_TEXT = { playing: "Playing", paused: "Paused", idle: "Stopped" };
 let pendingScene = null;
 
-function nextEnabled(g, index) {
-  const enabled = g.playlist.map((p, i) => (p.enabled ? i : null)).filter((i) => i != null);
-  if (!enabled.length) return null;
-  const pos = enabled.indexOf(index);
-  return pos === -1 ? enabled[0] : enabled[(pos + 1) % enabled.length];
-}
+const canPlay = (g) => g.playlist.some((item) => item.enabled);
 
 /* ---------- render ---------- */
 function apply(next) {
@@ -53,10 +49,10 @@ function render() {
 
   renderTabs();
   const g = group();
-  $("#upgrade-notice").hidden = !g || g.revision !== undefined;
-  $(".playlist").inert = !!g && g.revision === undefined;
+  $("#upgrade-notice").hidden = !g || !!g.playlists;
+  $(".playlist").inert = !!g && !g.playlists;
   $(".settings").inert = $(".lights").inert = $(".playlist").inert;
-  $(".group-options").inert = $(".playlist").inert;
+  $(".group-options").inert = $("#all-groups").inert = $(".playlist").inert;
   $(".tabs-bar").hidden = !g;
   $("#empty").hidden = !!g;
   $("#group-view").hidden = !g;
@@ -69,16 +65,16 @@ function render() {
   if (status.textContent !== statusText) status.textContent = statusText;
 
   renderScenePicker(g);
-  const nextIdx = nextEnabled(g, g.index);
-  $("#next-up").textContent = active ? (nextIdx != null && nextIdx !== g.index ? `Next: ${g.playlist[nextIdx].name}` : "")
-    : nextIdx == null ? "Add or turn on a scene in the playlist."
+  const playable = canPlay(g);
+  $("#next-up").textContent = active ? (g.next != null && g.next !== g.index ? `Next: ${g.playlist[g.next].name}` : "")
+    : !playable ? "Add or turn on a scene in the playlist."
     : g.follow_schedule ? "Starts when the lead light next turns on." : "Select a scene or start the show.";
 
   $("#btn-main span").textContent = g.status === "playing" ? "Pause" : g.status === "paused" ? "Resume" : "Start show";
   $("#btn-main path").setAttribute("d", g.status === "playing" ? "M6 4.5h4.2v15H6zm7.8 0H18v15h-4.2z" : "M7 4v16l13-8z");
-  $("#btn-prev").disabled = $("#btn-next").disabled = nextIdx == null;
-  $("#btn-main").disabled = nextIdx == null && !active;
-  $("#btn-stop").disabled = !active && g.leader.power !== 1;
+  $("#btn-prev").disabled = $("#btn-next").disabled = !playable;
+  $("#btn-main").disabled = !playable && !active;
+  $("#btn-stop").disabled = !canTurnOff(g);
 
   if (g.waiting) showNotice(`Waiting ${Math.ceil(g.waiting)}s for Govee's rate limit…`);
   else if (g.error) showNotice(g.error, true);
@@ -90,8 +86,10 @@ function render() {
     duration.value = String(g.step_seconds);
   }
   $("#follow").checked = g.follow_schedule;
+  $("#shuffle").checked = !!g.shuffle;
 
   renderLights(g);
+  renderPlaylistPicker(g);
   renderPlaylist(g);
   if (editing) updateEditor(g);
   renderEvents(g);
@@ -116,7 +114,13 @@ function renderScenePicker(g) {
   $("#scene-title").textContent = g.playlist[picker.value]?.name || "Nothing playing";
 }
 
+const canTurnOff = (g) => g.status !== "idle" || g.leader.power === 1;
+
 function renderTabs() {
+  $("#all-groups").hidden = data.groups.length < 2;
+  $("#btn-start-all").disabled = !data.groups.some((g) => g.status !== "playing" && canPlay(g));
+  $("#btn-pause-all").disabled = !data.groups.some((g) => g.status === "playing");
+  $("#btn-stop-all").disabled = !data.groups.some(canTurnOff);
   const tabs = $("#tabs");
   const key = JSON.stringify(data.groups.map((g) => [g.id, g.name, g.status]) .concat([selectedId]));
   if (tabs.dataset.key === key) return;
@@ -174,7 +178,7 @@ function setConnected(online) {
   setOnline(online);
   $("#connection").hidden = online;
   $("#dashboard").disabled = !online;
-  $(".group-options").inert = !online;
+  $("#all-groups").inert = $(".group-options").inert = !online;
   for (const dialog of document.querySelectorAll("dialog")) {
     const warning = dialog.querySelector(".offline-message");
     if (!online && !warning) {
@@ -186,6 +190,7 @@ function setConnected(online) {
     } else if (online) warning?.remove();
   }
   $("#btn-save-group").disabled = $("#btn-delete-group").disabled = !online;
+  $("#btn-save-playlist").disabled = $("#btn-delete-playlist").disabled = !online;
   $("#camera-start").inert = !online;
   if (editing) updateEditor(group());
   if (reconnecting) {
@@ -230,15 +235,23 @@ $("#btn-prev").addEventListener("click", () => command("prev"));
 $("#btn-next").addEventListener("click", () => command("next"));
 $("#btn-stop").addEventListener("click", () => command("stop"));
 
+for (const [button, action, message] of [["#btn-start-all", "start", "Starting all groups."],
+  ["#btn-pause-all", "pause", "Pausing all groups."], ["#btn-stop-all", "stop", "Turning off all groups."]]) {
+  $(button).addEventListener("click", async () => {
+    if (await act("/api/command", { action })) feedback(message);
+  });
+}
+
 document.addEventListener("click", (e) => {
-  if (!e.target.closest(".group-options")) $(".group-options").open = false;
+  for (const menu of document.querySelectorAll(".menu[open]")) if (!menu.contains(e.target)) menu.open = false;
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || $("dialog[open]")) return;
   if (rowDrag) return cancelRowDrag();
-  if ($(".group-options").open) {
-    $(".group-options").open = false;
-    $(".group-options summary").focus();
+  const menu = $(".menu[open]");
+  if (menu) {
+    menu.open = false;
+    menu.querySelector("summary").focus();
   } else if (e.target.closest("#add-panel")) {
     closeAddPanel();
   }

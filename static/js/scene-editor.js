@@ -1,5 +1,5 @@
 import { $, editorDialog, feedback, flashError, fmtLength, lengthOptions, togglePanel } from "./ui.js";
-import { editing, connected, group, setEditing } from "./state.js";
+import { editing, connected, group, setEditing, shownPlaylist } from "./state.js";
 import { savePlaylist } from "./api.js";
 import { buildFollowerScenes, updateFollowerDefault } from "./followers.js";
 import { drawColorChips, loadImage, extractColors } from "./colors.js";
@@ -42,7 +42,8 @@ export function openEditor(item, index = null) {
 export function updateEditor(g) {
   const { index, item } = editing;
   const adding = index === null;
-  const changed = g.revision !== editing.revision || (!adding && g.playlist[index]?.id !== item.id);
+  const { items } = shownPlaylist(g);
+  const changed = g.revision !== editing.revision || (!adding && items[index]?.id !== item.id);
   const fields = editorDialog.querySelector(".editor-fields");
   fields.disabled = !connected || changed;
   $(".act-save").disabled = fields.disabled || !!editing.analysis;
@@ -51,7 +52,7 @@ export function updateEditor(g) {
     return;
   }
   $("#item-info").textContent = adding ? "New scene · Not yet in the playlist"
-    : `${item.kind === "diy" ? "DIY" : "Govee"} scene · ${index + 1} of ${g.playlist.length}`;
+    : `${item.kind === "diy" ? "DIY" : "Govee"} scene · ${index + 1} of ${items.length}`;
   const length = fields.querySelector(".item-length select");
   const label = `Group default (${fmtLength(g.step_seconds)})`;
   if (length.options[0].text !== label) length.options[0].text = label;
@@ -149,7 +150,7 @@ $(".act-save").addEventListener("click", async () => {
   const edit = adding ? { op: "add", item: { ...draft.item, ...changes } }
     : { op: "update", items: [{ id: draft.item.id, ...changes }] };
   if (await savePlaylist(edit) && editing === draft) {
-    if (adding) draft.index = group().playlist.length - 1;
+    if (adding) draft.index = shownPlaylist().items.length - 1;
     closeEditor();
     feedback(adding ? "Scene added." : "Scene saved.");
   }

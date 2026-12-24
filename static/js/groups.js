@@ -1,5 +1,5 @@
 import { $, feedback, escapeHtml } from "./ui.js";
-import { data, selectedId, editing, group } from "./state.js";
+import { data, selectedId, editing, group, playlistsOf } from "./state.js";
 import { act } from "./api.js";
 import { canDiscardEdits, closeEditor } from "./scene-editor.js";
 
@@ -62,7 +62,7 @@ $("#group-form").addEventListener("submit", async (e) => {
   if (!body.name) return err("Give the group a name.");
   if (!body.leader) return err("Pick a lead light.");
   const existing = dialogGroupId && data.groups.find((x) => x.id === dialogGroupId);
-  if (existing && existing.leader.id !== body.leader && existing.playlist.length &&
+  if (existing && existing.leader.id !== body.leader && playlistsOf(existing).some((p) => p.items.length) &&
       !confirm("Changing the lead light removes playlist scenes that the new light doesn't have. Continue?")) return;
   const path = dialogGroupId ? `/api/groups/${encodeURIComponent(dialogGroupId)}` : "/api/groups";
   const result = await act(path, body, { onError: err });

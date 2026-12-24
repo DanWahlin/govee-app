@@ -3,6 +3,7 @@ import collections
 import contextlib
 import logging
 import queue
+import random
 import threading
 import time
 
@@ -13,6 +14,7 @@ from govee import GoveeError, public_segment_count, request_wait, segment_count
 from playlist import FOLLOWER_CHOICES, effects_for, follower_choices, follower_outputs, is_icicle
 
 STATE_POLL_SECONDS = 60
+DATE_CHECK_SECONDS = 60
 
 LAN_INTERVAL_SECONDS = 0.5
 EFFECT_INTERVAL_SECONDS = 0.1
@@ -43,6 +45,7 @@ class GroupShow:
         self.poll_generation = 0
         self.status = "idle"          # idle | playing | paused
         self.index = None
+        self.order = []               # scene IDs in the shuffled order
         self.step_started = None
         self.next_change = None
         self.paused_remaining = None
@@ -52,6 +55,7 @@ class GroupShow:
         self.requested_power = None
         self.retries = 0
         self.last_poll = 0.0
+        self.last_date_check = 0.0
         self.waiting_until = None
         self.error = None
         self.animation = None
@@ -89,13 +93,34 @@ class GroupShow:
     def enabled_indexes(self):
         return [i for i, s in enumerate(self.cfg["playlist"]) if s["enabled"]]
 
+    def play_order(self, first):
+        """The positions of the enabled scenes in the order that they play. A new random order starts with `first`."""
+        with self.lock:
+            enabled = self.enabled_indexes()
+            if not self.cfg.get("shuffle"):
+                return enabled
+            positions = {self.cfg["playlist"][i]["id"]: i for i in enabled}
+            if set(self.order) != set(positions):
+                self.order = random.sample(list(positions), len(positions))
+                self.order.sort(key=lambda item_id: positions[item_id] != first)
+            return [positions[item_id] for item_id in self.order]
+
+    def reshuffle(self):
+        """Make a new random order when the last scene of the order starts. The scene before it goes to
+        the end, so that no scene plays again too soon and Previous still works."""
+        with self.lock:
+            if self.index is None or len(self.order) < 3 or self.order[-1] != self.cfg["playlist"][self.index]["id"]:
+                return
+            *rest, before, current = self.order
+            self.order = [current, *random.sample(rest, len(rest)), before]
+
     def neighbor(self, start, step):
-        enabled = self.enabled_indexes()
-        if not enabled:
+        order = self.play_order(start)
+        if not order:
             return None
-        if start is None or start not in enabled:
-            return enabled[0] if step >= 0 else enabled[-1]
-        return enabled[(enabled.index(start) + step) % len(enabled)]
+        if start is None or start not in order:
+            return order[0] if step >= 0 else order[-1]
+        return order[(order.index(start) + step) % len(order)]
 
     # ----- called from the hub while it holds the config lock -----
     def length(self, index):
@@ -108,6 +133,7 @@ class GroupShow:
         self.end_effects()
         self.animation = None
         self.status = "idle"
+        self.order = []
         self.retries = 0
         self.next_change = self.paused_remaining = self.waiting_until = None
 
@@ -120,12 +146,14 @@ class GroupShow:
             self.index = self.leader_power = self.leader_online = self.requested_power = None
             self.last_poll = 0
         elif current and self.index is None and self.status != "idle" and self.enabled_indexes():
-            # The next row shifts into the removed row's position. Skip disabled rows and wrap.
+            # The next row shifts into the removed row's position. Skip disabled rows and wrap. A different
+            # playlist starts from its first scene.
             self.end_effects()
             self.animation = None
             self.next_change = None
             enabled = self.enabled_indexes()
-            self.index = next((i for i in enabled if i >= old_index), enabled[0])
+            self.index = (next((i for i in enabled if i >= old_index), enabled[0])
+                          if old["playlist_id"] == new["playlist_id"] else self.neighbor(None, 1))
             self.commands.put({"action": "replay"})
             return
         if self.index is None or not any(p["enabled"] for p in new["playlist"]):
@@ -219,6 +247,8 @@ class GroupShow:
             if latest is not cfg:
                 index = next((i for i, item in enumerate(latest["playlist"]) if item["id"] == step["id"]), None)
                 if index is None or latest["leader"] != cfg["leader"] or not self.enabled_indexes():
+                    if self.status == "idle" and latest["playlist_id"] != cfg["playlist_id"]:
+                        self.commands.put({"action": "start"})  # The playlist changed while the show started.
                     return False
                 if latest["followers"] != cfg["followers"] or latest["playlist"][index] != step or any(
                         latest.get(k) != cfg.get(k) for k in FOLLOWER_CHOICES):
@@ -408,6 +438,7 @@ class GroupShow:
             self.status = "playing"
             self.leader_power = 1
             self.paused_remaining = None
+            self.reshuffle()
         self.hub.update_awake()
 
     def advance(self):
@@ -564,6 +595,9 @@ class GroupShow:
                 if self.interrupt.is_set():
                     continue
                 now = time.time()
+                if now - self.last_date_check >= DATE_CHECK_SECONDS:
+                    self.last_date_check = now
+                    self.hub.follow_dates(self.id)
                 deadline = self.next_change
                 if self.status == "playing" and deadline and now >= deadline:
                     self.advance()
@@ -618,6 +652,7 @@ class GroupShow:
                 "leader": {"id": cfg["leader"], "name": self.hub.name(cfg["leader"]),
                            "power": self.leader_power, "online": self.leader_online},
                 "index": self.index,
+                "next": self.neighbor(self.index, 1) if self.status != "idle" else None,
                 "current": current,
                 "remaining": max(0, remaining) if remaining is not None else None,
                 "waiting": max(0, self.waiting_until - now) if self.waiting_until and self.waiting_until > now else None,
@@ -640,7 +675,10 @@ class GroupShow:
                 "name": cfg["name"],
                 "follow_schedule": cfg["follow_schedule"],
                 "step_seconds": cfg["step_seconds"],
+                "shuffle": cfg.get("shuffle", False),
                 "playlist": playlist,
+                "playlist_id": cfg["playlist_id"],
+                "playlists": cfg["playlists"],
                 "followers": [{"id": f, "name": self.hub.name(f),
                                "allows_timeline": f not in defaults and f not in default_effects,
                                "segments": segment_count(self.hub.devices.get(f, {})),
