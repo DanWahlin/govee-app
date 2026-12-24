@@ -240,7 +240,7 @@ def make_handler(hub):
                             media.seek(0)
                             with open(target, "wb") as out:
                                 shutil.copyfileobj(media, out)
-                        result["video"] = f"/captures/{target.name}"
+                        result.update(video=f"/captures/{target.name}", capture=target.name)
                     return self.send_json(result)
             except ConnectionError:
                 log.info("The client closed the clip analysis request")

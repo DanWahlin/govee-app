@@ -10,7 +10,7 @@ function sceneEdits(draft) {
   return {
     colors: draft.colors, timeline: draft.timeline, lan_playback: !!draft.timeline && draft.lanPlayback,
     follower_scenes: draft.followerScenes, follower_effects: draft.followerEffects,
-    follower_fixed: draft.followerFixed, length_seconds: draft.length,
+    follower_fixed: draft.followerFixed, length_seconds: draft.length, capture: draft.capture,
   };
 }
 
@@ -28,7 +28,7 @@ export function openEditor(item, index = null) {
     timeline: item.timeline ? structuredClone(item.timeline) : null,
     lanPlayback: !!item.lan_playback, followerScenes: { ...item.follower_scenes },
     followerEffects: { ...item.follower_effects }, followerFixed: [...(item.follower_fixed || [])],
-    length: item.length_seconds || null, position: 0,
+    length: item.length_seconds || null, capture: item.capture, position: 0,
   });
   editing.original = JSON.stringify(sceneEdits(editing));
   $("#editor-title").textContent = item.name;

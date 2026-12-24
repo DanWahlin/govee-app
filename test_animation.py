@@ -1,4 +1,5 @@
 import base64
+import datetime
 import io
 import json
 import os
@@ -17,6 +18,7 @@ import av
 import account
 from account import Account, AccountError
 from app import Server
+from backup import KEEP_BACKUPS, daily_backup
 from PIL import Image
 
 from animation import _distinct, analyze, cue_at, save_clip, validate_timeline
@@ -290,7 +292,9 @@ class CaptureFileTests(unittest.TestCase):
                 upload = Request(base + "/api/animation/analyze?save=Christmas%20PacMan%2FGhost&ext=webm",
                                  b"clip-bytes", {"Content-Type": "application/octet-stream"})
                 result = json.load(urlopen(upload))
-                self.assertEqual(result["video"], "/captures/christmas-pacman-ghost.webm")
+                self.assertRegex(result["capture"], r"^christmas-pacman-ghost-[0-9a-f]{8}\.webm$")
+                self.assertEqual(result["video"], f"/captures/{result['capture']}")
+                self.assertNotEqual(json.load(urlopen(upload))["capture"], result["capture"])
                 with urlopen(base + result["video"]) as video:
                     self.assertEqual((video.headers["Content-Type"], video.read()), ("video/webm", b"clip-bytes"))
                 with patch.object(Path, "read_bytes", side_effect=AssertionError("Read entire capture")), \
@@ -302,15 +306,85 @@ class CaptureFileTests(unittest.TestCase):
                 self.assertEqual(outside.exception.code, 416)
                 with self.assertRaises(HTTPError):
                     urlopen(base + "/captures/..%2Fconfig.json")
-                again = json.load(urlopen(Request(
-                    base + "/api/captures/analyze?save=Christmas%20PacMan%2FGhost", method="POST")))
-                self.assertEqual(again["video"], "/captures/christmas-pacman-ghost.webm")
+                (Path(folder) / "captures" / "winter-glow.webm").write_bytes(b"old")
+                again = json.load(urlopen(Request(base + "/api/captures/analyze?save=Winter%20Glow", method="POST")))
+                self.assertEqual(again["video"], "/captures/winter-glow.webm")
                 with self.assertRaises(HTTPError) as missing:
                     urlopen(Request(base + "/api/captures/analyze?save=Candy%20Canes", method="POST"))
                 self.assertEqual(missing.exception.code, 404)
             finally:
                 server.shutdown()
                 server.server_close()
+
+
+class BackupTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.captures = self.folder / "captures"
+        self.captures.mkdir()
+        self.enterContext(patch("captures.CAPTURES", self.captures))
+        self.hub = tabletop_hub(self.folder / "config.json")
+        self.show = next(iter(self.hub.shows.values()))
+        self.addCleanup(self.show.close)
+        self.item = self.show.cfg["playlist"][0]
+
+    def record(self, name, days_old=0):
+        video = self.captures / name
+        video.write_bytes(name.encode())
+        os.utime(video, (time.time() - days_old * 86400,) * 2)
+        return video
+
+    def save_capture(self, name):
+        self.hub.update_group(self.show.id, {"playlist_edit": {
+            "op": "update", "items": [{"id": self.item["id"], "capture": name}]}})
+        return self.show.cfg["playlist"][0]
+
+    def test_new_recording_replaces_the_old_video_only_after_save(self):
+        old = self.record(f"{self.item['id']}.webm")
+        new = self.record(f"{self.item['id']}-0123abcd.mp4")
+        self.assertEqual(item_capture(self.show.cfg["playlist"][0]), old)
+        self.assertEqual(item_capture(self.save_capture(new.name)), new)
+        self.hub.update_group(self.show.id, {"playlist_edit": {
+            "op": "update", "items": [{"id": self.item["id"], "colors": ["#123456"]}]}})
+        self.assertEqual(item_capture(self.show.cfg["playlist"][0]), new)
+        self.record("other-0123abcd.mp4")
+        for bad in ("other-0123abcd.mp4", f"{self.item['id']}-ffffffff.mp4", "../config.json", 5):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Record it again"):
+                self.save_capture(bad)
+
+    def test_daily_backup_keeps_deleted_videos_and_removes_only_unused_ones(self):
+        self.item["legacy_capture"] = True
+        legacy = self.record("color-sweep.mp4", days_old=90)
+        waiting = self.record(f"{self.item['id']}-0123abcd.mp4")
+        unused = self.record("deleted-scene.webm", days_old=2)
+        day = datetime.date(2026, 12, 23)
+        daily_backup(self.hub, day)
+        saved = self.folder / "backups" / "2026-12-23"
+        self.assertEqual({f.name for f in self.captures.iterdir()}, {legacy.name, waiting.name})
+        self.assertEqual({f.name for f in (saved / "captures").iterdir()}, {legacy.name, waiting.name, unused.name})
+        self.assertEqual((saved / "captures" / unused.name).read_bytes(), unused.name.encode())
+        config = (saved / "config.json").read_text()
+        self.assertEqual(json.loads(config)["groups"][0]["id"], self.show.id)
+        self.hub.update_group(self.show.id, {"name": "Changed"})
+        daily_backup(self.hub, day)
+        self.assertEqual((saved / "config.json").read_text(), config)
+
+    def test_failed_backup_removes_no_videos(self):
+        unused = self.record("deleted-scene.webm", days_old=2)
+        with patch("backup.os.link", side_effect=OSError), patch("backup.shutil.copy2", side_effect=OSError("Disk full")), \
+                self.assertRaises(OSError):
+            daily_backup(self.hub, datetime.date(2026, 12, 23))
+        self.assertTrue(unused.exists())
+        self.assertFalse((self.folder / "backups" / "2026-12-23").exists())
+
+    def test_old_backups_are_removed(self):
+        first = datetime.date(2026, 12, 1)
+        mine = self.folder / "backups" / "my copy"
+        mine.mkdir(parents=True)
+        days = [first + datetime.timedelta(days=n) for n in range(KEEP_BACKUPS + 2)]
+        for day in days:
+            daily_backup(self.hub, day)
+        self.assertEqual({f.name for f in mine.parent.iterdir()}, {mine.name, *(d.isoformat() for d in days[2:])})
 
 
 class PlaybackTests(unittest.TestCase):
@@ -581,6 +655,44 @@ class PlaybackTests(unittest.TestCase):
         self.assertEqual(self.show.status, "playing")
         self.assertIsNotNone(self.show.next_change)
 
+    def edit_followers(self, effect):
+        self.hub.update_group(self.group_id, {"playlist_edit": {"op": "update", "items": [
+            {"id": self.show.cfg["playlist"][0]["id"], "follower_effects": {PERMANENT: effect}}]}})
+        self.show.handle(self.show.commands.get_nowait())
+
+    def test_follower_edit_does_not_restart_the_lead_scene(self):
+        self.hub.lan.found.add(PERMANENT)
+        self.save_effect("mix")
+        self.show.play(0, True)
+        self.show.step_started -= 7
+        started, due = self.show.step_started, self.show.next_change
+        self.cloud.calls.clear()
+        self.edit_followers("fade")
+        self.assertFalse([c for c in self.cloud.calls if c[1] == NET])
+        self.assertEqual((self.show.status, self.show.step_started, self.show.next_change), ("playing", started, due))
+        effects = self.show.snapshot()["effects"]
+        self.assertEqual(effects["targets"], {PERMANENT: "fade"})
+        self.assertAlmostEqual(effects["elapsed"], 7, delta=1)
+        self.show.handle({"action": "pause"})
+        remaining = self.show.paused_remaining
+        self.edit_followers("mix")
+        self.assertEqual((self.show.status, self.show.paused_remaining, self.show.next_change),
+                         ("paused", remaining, None))
+        self.assertFalse([c for c in self.cloud.calls if c[1] == NET])
+
+    def test_quick_scene_changes_start_only_the_last_scene(self):
+        self.hub.update_group(self.group_id, {"playlist_edit": {"op": "add", "item": sample_playlist()[0]}})
+        self.show.play(0, True)
+        self.cloud.calls.clear()
+        ids = [item["id"] for item in self.show.cfg["playlist"]]
+        for cmd in ({"action": "goto", "item_id": ids[2]}, {"action": "goto", "item_id": "removed"},
+                    {"action": "prev"}, {"action": "pause"}, {"action": "next"}):
+            self.show.commands.put(cmd)
+        self.show.handle({"action": "next"})
+        self.assertEqual(self.show.index, 1)
+        self.assertEqual([c for c in self.cloud.calls if c[1] == NET], [("scene", NET, 2)])
+        self.assertEqual([c["action"] for c in self.show.commands.queue], ["pause", "next"])
+
     def save_timeline(self, enabled):
         playlist = sample_playlist()
         playlist[0].update(timeline=analyze(gif_fixture()), lan_playback=enabled)
@@ -599,7 +711,7 @@ class PlaybackTests(unittest.TestCase):
     def test_timeline_loops_locally_and_missing_light_keeps_fixed_palette(self):
         self.save_timeline(enabled=True)
         with patch("playback.time.monotonic", side_effect=[10, 10, 10.1, 10.55, 11.06, 11.7]):
-            self.show.handle({"action": "goto", "index": 0})
+            self.show.handle({"action": "goto", "item_id": self.show.cfg["playlist"][0]["id"]})
             self.show.paint_animation()
             self.show.paint_animation()
             self.show.handle({"action": "pause"})

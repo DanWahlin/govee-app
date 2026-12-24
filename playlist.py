@@ -3,6 +3,7 @@ import uuid
 
 import config
 from animation import parse_color, validate_timeline
+from captures import is_capture_of
 from effects import BLOCK_EFFECTS, EFFECTS
 from govee import segment_count
 
@@ -133,6 +134,11 @@ class PlaylistValidator:
                      "enabled": item.get("enabled", True), "colors": colors}
             if previous.get(item_id, {}).get("legacy_capture"):
                 saved["legacy_capture"] = True
+            capture = item.get("capture")
+            if capture is not None:
+                if capture != previous.get(item_id, {}).get("capture") and not is_capture_of(item_id, capture):
+                    raise ValueError(f"{scene['name']}: the recorded video is not available. Record it again.")
+                saved["capture"] = capture
             timeline = item.get("timeline")
             lan_playback = item.get("lan_playback", False)
             if not isinstance(lan_playback, bool) or (lan_playback and timeline is None):

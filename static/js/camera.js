@@ -216,11 +216,11 @@ async function recordCamera() {
     const file = await recordClip(item, "Capture");
     if (!file) return;
     cameraStatus("Analyzing…");
-    const { video, ...timeline } = await analyzeClip(file, undefined, item.id);
+    const { video, capture, ...timeline } = await analyzeClip(file, undefined, item.id);
     if (camera.cancelled || editing !== draft) return;
     stopCamera();
     $("#camera-video").hidden = true;
-    showCaptureReview([{ name: item.name, oldColors: [...draft.colors], timeline, video }],
+    showCaptureReview([{ name: item.name, oldColors: [...draft.colors], timeline, video, capture }],
       "Use these colors", false);
   } catch (err) {
     cameraStatus(err.message, true);
@@ -238,6 +238,7 @@ function applySingleReview() {
   }
   draft.colors = [...captureColors(result)];
   draft.timeline = result.timeline;
+  draft.capture = result.capture;
   draft.position = 0;
   draft.previewStart = null;
   draft.motionStatus = `${result.timeline.cues.length} color cues ready. Preview or edit them, then select Save.`;
@@ -259,10 +260,11 @@ async function analyzeCapture(bulk, item, file) {
   const result = { id: item.id, name: item.name, oldColors: [...item.colors] };
   bulk.results.push(result);
   try {
-    const { video, ...timeline } = file ? await analyzeClip(file, undefined, item.id)
+    const { video, capture, ...timeline } = file ? await analyzeClip(file, undefined, item.id)
       : await api(`/api/captures/analyze?save=${encodeURIComponent(item.id)}`, {});
     result.timeline = timeline;
     result.video = video;
+    result.capture = capture;
   } catch (err) {
     result.error = err.message;
   }
@@ -374,7 +376,7 @@ async function saveBulkReview() {
   const items = [];
   $("#camera-review").querySelectorAll("input:checked").forEach((box) => {
     const result = bulk.results[Number(box.value)];
-    items.push({ id: result.id, colors: captureColors(result), timeline: result.timeline });
+    items.push({ id: result.id, colors: captureColors(result), timeline: result.timeline, capture: result.capture });
   });
   if (!items.length) return cameraStatus("Choose at least one scene to save.", true);
   if (busy) {

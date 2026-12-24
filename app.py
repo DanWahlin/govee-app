@@ -10,9 +10,11 @@ Usage:
 import argparse
 import logging
 import os
+import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import backup
 from account import Account
 from config import CONFIG_PATH
 from govee import Govee, load_key
@@ -37,6 +39,10 @@ def main():
 
     api = Govee(load_key())
     hub = Hub(args.config, api, Account())
+    stopped = threading.Event()
+    if args.config.resolve() == CONFIG_PATH.resolve():
+        # Another playlist file can share the captures folder, so its videos must not be cleaned up.
+        threading.Thread(target=backup.run, args=(hub, stopped), daemon=True, name="backup").start()
     try:
         with Server((args.host, args.port), make_handler(hub)) as server:
             log.info("Govee Light Shows running at http://127.0.0.1:%s", server.server_port)
@@ -44,6 +50,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        stopped.set()
         hub.close()
 
 

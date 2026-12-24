@@ -4,6 +4,7 @@ __pycache__/
 .DS_Store
 .venv/
 captures/
+/backups/
 /config.json
 govee-account.json
 /light-details.json

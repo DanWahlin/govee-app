@@ -21,6 +21,7 @@ IDLE_TICK_SECONDS = 0.5
 BLOCK_COMMAND_GAP_SECONDS = 0.3
 # Waits before each new try of a scheduled scene change that failed. The last value repeats.
 RETRY_SECONDS = (10, 30, 60, 120, 300)
+MOVES = ("next", "prev", "goto")
 log = logging.getLogger("shows")
 
 
@@ -125,7 +126,7 @@ class GroupShow:
             self.next_change = None
             enabled = self.enabled_indexes()
             self.index = next((i for i in enabled if i >= old_index), enabled[0])
-            self.commands.put({"action": "reapply"})
+            self.commands.put({"action": "replay"})
             return
         if self.index is None or not any(p["enabled"] for p in new["playlist"]):
             if self.status != "idle":
@@ -144,7 +145,7 @@ class GroupShow:
             self.animation = None
         if (membership_changed or item["colors"] != current["colors"]
                 or follower_choices(old, current) != follower_choices(new, item)):
-            self.commands.put({"action": "reapply"})
+            self.commands.put({"action": "update_followers"})
 
     def close(self):
         self.closed.set()
@@ -156,7 +157,8 @@ class GroupShow:
             self.worker.join(timeout=1)
 
     # ----- light actions (show thread only) -----
-    def show_step(self, index, power_on):
+    def show_step(self, index, power_on, lead=True):
+        """Start a scene. With lead=False, send only the follower output of the scene that plays now."""
         cfg = self.cfg
         step = cfg["playlist"][index]
         colors = [int(c[1:], 16) for c in step["colors"]]
@@ -195,13 +197,14 @@ class GroupShow:
         # delay the first LAN cue.
         if lan_targets:
             self.set_followers(followers, colors, power_on, lan_targets)
-        try:
-            if power_on:
-                self.hub.api.power(leader, True)
-            self.start_scene(leader, step)
-        except GoveeError:
-            self.restore_effects(cfg, *previous)
-            raise
+        if lead:
+            try:
+                if power_on:
+                    self.hub.api.power(leader, True)
+                self.start_scene(leader, step)
+            except GoveeError:
+                self.restore_effects(cfg, *previous)
+                raise
         for dev, scene in scene_followers:
             with self.device_errors(dev["device"]):
                 if power_on:
@@ -219,29 +222,33 @@ class GroupShow:
                     return False
                 if latest["followers"] != cfg["followers"] or latest["playlist"][index] != step or any(
                         latest.get(k) != cfg.get(k) for k in FOLLOWER_CHOICES):
-                    self.commands.put({"action": "goto", "item_id": step["id"]})
+                    self.commands.put({"action": "goto", "item_id": step["id"]} if lead
+                                      else {"action": "update_followers"})
                     return False
             segment_targets = [f for f, (effect, _) in effect_targets.items() if effect in EFFECTS]
             if segment_targets:
                 self.hub.lan.segment_mode(segment_targets, True)
             self.index = index
-            self.step_started = time.time()
-            self.next_change = self.step_started + self.length(index)
             self.waiting_until = None
-            self.error = None
-            self.retries = 0
+            if lead:
+                self.step_started = time.time()
+                self.next_change = self.step_started + self.length(index)
+                self.error = None
+                self.retries = 0
             self.lan_missing = [dev["device"] for dev in missing]
-            started = time.monotonic()
+            now = time.monotonic()
+            # Followers that join a scene continue at its current position.
+            started = now if lead else now - (time.time() - self.step_started)
             if targets:
-                self.animation = {"timeline": timeline, "started": started, "next": started,
+                self.animation = {"timeline": timeline, "started": started, "next": now,
                                   "targets": targets, "sent": {}, "failed": set()}
             if effect_targets:
                 self.effects = {"targets": effect_targets, "colors": step["colors"],
-                                "started": started, "next": started, "failed": set(),
+                                "started": started, "next": now, "failed": set(),
                                 "blocks": {f: {"step": -1, "shown": [None] * count, "queue": [], "next_send": 0}
                                            for f, (effect, count) in effect_targets.items()
                                            if effect in BLOCK_EFFECTS}}
-        self.add_event(f"Now showing {step['name']}")
+        self.add_event(f"Now showing {step['name']}" if lead else "Follower lights updated")
         return True
 
     def end_effects(self):
@@ -445,16 +452,11 @@ class GroupShow:
             self.interrupt.clear()
             self.requested_power = 0
             self.stop()
-        elif action in ("next", "prev"):
-            self.play(self.neighbor(self.index, 1 if action == "next" else -1), self.status == "idle")
-        elif action == "goto":
-            playlist = self.cfg["playlist"]
-            index = cmd.get("index")
-            if "item_id" in cmd:
-                index = next((i for i, p in enumerate(playlist) if p["id"] == cmd["item_id"]), None)
-            if index is not None and 0 <= index < len(playlist):
-                self.play(index, self.status == "idle")
-        elif action == "reapply" and self.status != "idle" and self.index is not None:
+        elif action in MOVES:
+            self.move(cmd)
+        elif action == "update_followers" and self.status != "idle" and self.index is not None:
+            self.show_step(self.index, False, lead=False)
+        elif action == "replay" and self.status != "idle" and self.index is not None:
             paused = self.status == "paused"
             self.play(self.index, False)
             if paused and self.status == "playing":
@@ -478,6 +480,24 @@ class GroupShow:
                 self.next_change = time.time() + (self.paused_remaining or 0)
                 self.paused_remaining = None
             self.add_event("Resumed")
+
+    def move(self, cmd):
+        """Change the scene. Join the changes that wait in the queue, so quick presses start only the last scene."""
+        moves = [cmd]
+        while self.commands.queue and self.commands.queue[0]["action"] in MOVES:
+            moves.append(self.commands.get_nowait())
+        index, found = self.index, False
+        for cmd in moves:
+            if cmd["action"] == "goto":
+                target = next((i for i, p in enumerate(self.cfg["playlist"]) if p["id"] == cmd["item_id"]), None)
+                if target is None:
+                    continue  # The scene was removed after this request.
+                index = target
+            else:
+                index = self.neighbor(index, 1 if cmd["action"] == "next" else -1)
+            found = True
+        if found:
+            self.play(index, self.status == "idle")
 
     def poll_leader(self):
         if self.poll_thread and self.poll_thread.is_alive():

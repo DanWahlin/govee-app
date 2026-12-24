@@ -69,7 +69,27 @@ a shell environment variable. Keep the key out of Git.
 
 The app creates `config.json` in the repository folder to store groups and playlists.
 It stores lights by device ID, so a name change in Govee Home does not break a group.
-Git ignores `config.json` and the `captures/` directory.
+Git ignores `config.json` and the `captures/` and `backups/` directories.
+
+### Backups
+
+The app makes one backup each day while it runs. Each backup is a folder with the date as its
+name, for example `backups/2026-12-23`. It contains `config.json` and the saved videos. The app
+keeps the 30 newest backups. A video that did not change uses no more disk space.
+After each backup, the app removes videos from `captures` that no scene uses, if they are more
+than one day old. Those videos stay in the older backups until the app removes the backups.
+
+To restore a backup:
+
+1. Stop the app.
+2. Copy `config.json` from the backup folder into the repository folder.
+3. Copy the files in the backup's `captures` folder into the `captures` folder.
+4. Start the app.
+
+The backups are on the same disk as the app, so they do not protect you from a disk failure.
+Copy the `backups` folder to another computer if you want that protection. The backups do not
+contain the Govee API key or the Govee account sign-in. The app does not make backups when you
+start it with `--config` and a different file.
 
 ### Upgrade an existing installation
 
@@ -393,17 +413,17 @@ or phone camera, or an iPhone through Continuity Camera), point it at the lead l
 record 20 s**. The app plays that item, waits 1.5 seconds for the scene to start, records
 20 seconds, and analyzes the clip the same way. The browser asks for camera permission once. Choose the camera from the list on each capture.
 The app saves the clip to the `captures` folder and shows it with the old and new colors.
-Select **Use these colors** to load the result in the editor; nothing changes until you select **Save**. Camera exposure and
+Select **Use these colors** to load the result in the editor; nothing changes until you select **Save**, and the scene keeps its old video until then. Camera exposure and
 white balance change the colors a little, so a dark scene with the net filling the frame works best.
 
 To capture the whole playlist, select **Colors from video** above the playlist, then select
 **Record new videos**. Choose the items (enabled items are selected) and the camera, then select
 **Record**. The app plays and records
 each item for 20 seconds, one item at a time: it analyzes each clip and saves it to the
-`captures` folder (one file per item, replaced by the next capture) before it records the next
+`captures` folder before it records the next
 item, so the browser does not hold every clip in memory. **Stop** ends the run early and keeps
 the finished captures. Then it shows each item's video with its old and new colors. Clear any item you want to keep, and select **Save
-selected** to replace those items' palettes and timelines. Each item's **Play on followers over
+selected** to replace those items' palettes, timelines, and saved videos. Each item's **Play on followers over
 LAN** setting stays as it is. When the run ends, the show goes back to the item that was playing.
 If you use an iPhone through Continuity Camera, keep it locked and still; unlocking it pauses the video.
 
@@ -475,7 +495,8 @@ edits apply the next time the scene starts.
 | `power.py` | Prevent sleep while a show plays |
 | `govee.py`, `follower_lan.py` | Send cloud and local network commands |
 | `account.py`, `lights.py` | Read segment counts from the Govee account, save corrections, and test a light |
-| `animation.py`, `captures.py` | Analyze media and locate saved clips |
+| `animation.py`, `captures.py` | Analyze media, and locate or remove saved clips |
+| `backup.py` | Make a daily backup of the playlists and saved clips |
 | `static/app.js`, `static/js/`, `static/css/` | Connect the dashboard to native browser modules and styles. No build step is required. |
 | `static/fonts/` | The Figtree font and its license (SIL Open Font License) |
 | `deploy/govee-app.service` | systemd user service template for Linux |
