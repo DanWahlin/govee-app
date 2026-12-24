@@ -1,4 +1,4 @@
-import { $, escapeHtml } from "./ui.js";
+import { $, escapeHtml, sceneKey } from "./ui.js";
 import { data, receivedAt } from "./state.js";
 
 const ICICLE_LEDS_PER_STRAND = [3, 5, 7, 5, 3];
@@ -10,30 +10,29 @@ export function renderLights(g) {
   const active = g.status !== "idle";
   const colors = active && g.current ? g.current.colors : null;
   $("#preview-note").textContent = data.simulated ? "No commands go to real lights." :
-    "This shows app commands, not live readings. For a follower's own scene, only the name is available. Set effects in Group settings or edit a scene.";
+    "The preview shows app commands, not live readings.";
+  if (g.followers.some((f) => f.icicles)) $("#preview-note").textContent += " Each icicle strand shows one segment.";
   $("#leader-name").textContent = g.leader.name;
   const on = g.leader.power === 1 || active;
   $("#leader-state").innerHTML = `<i class="dot ${on ? "on" : ""}"></i>${g.leader.online === false ? "Offline" : on ? "On" : "Off"}`;
-  $(".lead").classList.toggle("compact", g.followers.length > 0 && g.leader.online !== false);
-  $("#leader-scene").textContent = colors ? `${g.current.kind === "diy" ? "DIY scene" : "Scene"} · ${g.current.name}` : "No scene";
+  $("#leader-scene").textContent = colors ? `Plays ${g.current.name}` : "No scene playing";
 
   const wrap = $("#followers");
   const { followers } = g;
-  const key = JSON.stringify(followers);
+  // Only what the markup uses: a rebuild removes the focused group default.
+  const key = JSON.stringify(followers.map((f) => [f.id, f.name, f.segments, f.icicles]));
   if (wrap.dataset.key !== key) {
     wrap.dataset.key = key;
-    $("#strand-note").hidden = !followers.some((f) => f.icicles);
     wrap.innerHTML = followers.map((f) => {
       const body = f.icicles ? renderIcicles(f.segments || ICICLE_PREVIEW_STRANDS)
         : f.segments
           ? `<div class="strip">${renderParts("seg", f.segments)}</div>`
           : `<div class="solid"></div>`;
-      return `<div class="device follower">
-        <div class="device-head">
-          <span class="device-name">${escapeHtml(f.name)}</span>
-          <span class="dot-label"><i class="dot"></i><span class="lbl"></span></span>
-        </div>
+      return `<div class="light follower">
+        <span class="light-name">${escapeHtml(f.name)}</span>
         <div class="visual" aria-hidden="true">${body}</div>
+        <p class="live muted small"></p>
+        <div class="follower-default"></div>
       </div>`;
     }).join("") || `<p class="muted small empty-list">Use <b>Group options → Edit group</b> to add follower lights.</p>`;
   }
@@ -46,11 +45,18 @@ export function renderLights(g) {
     const sent = g.animation?.sent[f.id];
     const followerColors = ownScene ? null : liveEffect ? colors :
       lan ? (sent ? [sent] : null) : colors && (f.segments ? colors : [colors[0]]);
-    el.querySelector(".dot").classList.toggle("on", !!ownScene || !!followerColors?.some((color) => color !== "#000000"));
-    el.querySelector(".lbl").textContent = ownScene ? `Govee scene · ${ownScene.name}`
-      : liveEffect ? (failed ? "LAN effect failed" : data.follower_effects[liveEffect])
-      : lan ? (g.animation.failed.includes(f.id) ? "LAN update failed" : "LAN · Whole light")
-      : colors ? (f.segments ? `Fixed · ${f.segments} segments` : "Fixed · Whole light") : "No color set";
+    const defaultScene = g.follower_defaults?.follower_scenes?.[f.id];
+    const defaultEffect = g.follower_defaults?.follower_effects?.[f.id];
+    const missing = active && g.lan_missing.includes(f.id);
+    const live = el.querySelector(".live");
+    live.textContent = !active ? ""
+      : ownScene ? (defaultScene && sceneKey(defaultScene) === sceneKey(ownScene) ? "" : `This scene uses ${ownScene.name}`)
+      : liveEffect ? (failed ? "LAN effect failed" : liveEffect === defaultEffect ? "" : `This scene uses ${data.follower_effects[liveEffect]}`)
+      : lan ? (g.animation.failed.includes(f.id) ? "LAN update failed" : "This scene uses its recorded colors")
+      : missing ? "Not found on the LAN. Uses fixed colors."
+      : (defaultScene || defaultEffect) && !g.current?.follower_effects?.[f.id] ? "This scene uses fixed colors" : "";
+    live.hidden = !live.textContent;
+    live.classList.toggle("error", failed || missing || !!g.animation?.failed.includes(f.id));
     const visual = el.querySelector(".visual");
     if (liveEffect && !failed) visual.dataset.previewEffect = liveEffect;
     else delete visual.dataset.previewEffect;

@@ -64,7 +64,7 @@ a shell environment variable. Keep the key out of Git.
    If the scene has the label **(Already in playlist)**, confirm that you want another copy.
    Set the follower colors and select **Save** to add the scene to the playlist.
    Select **Cancel** in the picker or the dialog to leave the playlist unchanged.
-4. Select **Start show** to play the playlist on your lights. Select **Stop & lights off**
+4. Select **Start show** to play the playlist on your lights. Select **Lights off**
    to stop playback and turn off the group. Press **Ctrl+C** in Terminal to close the app.
 
 The app creates `config.json` in the repository folder to store groups and playlists.
@@ -228,24 +228,27 @@ name in a public log. To turn off HTTPS, run `tailscale serve --https=443 off`.
 
 - Select **Group options** to create a group or edit the current group and its lights.
   To delete a group, select **Edit group → Delete group**.
-- Start, pause, skip, or stop each group's show. **Stop** turns off the group's lights.
-- Select a title under **Now playing** or the play icon on a playlist row to start that scene.
-  An equalizer icon marks the current scene. Select **Details** in **Light preview**
-  for more information about the display.
-- **Group settings** save automatically. Set the scene length from 30 seconds to 1 hour.
+- Start, pause, or skip scenes in each group's show. **Lights off** stops the show and turns off
+  the group's lights.
+- To start a scene, select the large scene title at the top and choose a scene, or select the
+  colored tile on a playlist row. The tile shows the colors of the scene. An equalizer icon and
+  **Playing now** mark the current scene.
+- **Lights** shows the lead light and a preview of each follower. The menu below each follower sets
+  its default for all scenes in the group. A note shows when the current scene uses something else.
+- **Group settings** and the defaults in **Lights** save automatically. Set the scene length from 30 seconds to 1 hour.
   To override it for one item, select **Edit → Playback → Scene length** and then **Save**.
 - **Follow Govee schedule**: the show starts when the lead light turns on and stops (followers
   off) when it turns off. The app checks each lead light every 60 seconds and before each automatic
   scene change, because a scene command turns on a light that is off. The app does not store the
   schedule times; set them on the lead light in Govee Home.
-  After the schedule stops the show or you select **Stop**, the show stays stopped until the lead light turns off and then on
+  After the schedule stops the show or you select **Lights off**, the show stays stopped until the lead light turns off and then on
   again, even if the lead light did not turn off. To play sooner, start the show in the app.
 - If a scheduled scene change fails, the current scene and its follower effects continue. The app
   tries again after 10, 30, 60, and 120 seconds, and then every 5 minutes.
 - Drag the six-dot handle on the left of a playlist row to move the scene. Drop it to
   save the new order, or press **Esc** to cancel. You can also focus the handle and use
   the **Up** and **Down** arrow keys.
-- Select the pencil icon (**Edit**) next to Play to open the scene dialog. Scroll inside it to change colors, playback,
+- Select the pencil icon (**Edit**) to open the scene dialog. Scroll inside it to change colors, playback,
   follower lights, or the video timeline. **Save** and **Cancel** stay at the bottom.
   Select **Save** to apply your edits. If you select **Cancel**, use the close button,
   or press **Esc**, the app asks before it discards unsaved changes.
@@ -297,11 +300,12 @@ item starts. Select **Fixed colors** to use the item's colors instead. The app s
 with one cloud command, so the animations start together but are not synced frame by frame.
 The preview cannot show the frames of a follower scene. It shows the scene name instead.
 
-To set a default for all playlist items, use **Group settings → Follower lights**. Each follower can
+To set a default for all playlist items, use the menu below each follower in **Lights**. Each follower can
 have a default Govee scene, DIY scene, or LAN effect; **Fixed colors** is the default when you
 set nothing. In an item's **Edit → Follower lights**, **Group default (…)** uses that default and
 shows its name. Select **Fixed colors** or another choice to override the default for that item.
-The text below each dropdown explains the selected choice, including the group choice an item uses.
+In the item, the text below each menu explains the selected choice. In **Lights**, this text shows
+while you use the menu.
 When you change a default, the current item starts again with the new choice.
 
 ## LAN segment effects
@@ -314,7 +318,7 @@ the app turns segment mode off so the light returns to normal control.
 
 For local area network (LAN) effects, enable **LAN Control** for the light in Govee Home
 and connect the computer that runs the app and the light to the same network.
-If the app can't find the light, it uses fixed colors and reports why under **Activity**.
+If the app can't find the light, it uses fixed colors and says so under **Lights** and **Activity**.
 Segment mode works on H706A permanent lights. On H80D1 icicles, it
 lights only the first 30 or so strands, so icicle lights get slower **block effects** instead:
 **Left to right**, **Right to left**, and **Mix palette**. A block command colors one of the
@@ -330,7 +334,7 @@ number, which is wrong for a light that you cut or extended. For example, it lis
 all H706A lights, but an installed light can have 8, 9, or 12. Your Govee account has the correct
 number, and Govee Home uses it. To let the app read it:
 
-1. Open **Group settings → Light details** and select **Sign in to Govee**.
+1. Open **Lights → Light details** and select **Sign in to Govee**.
 2. Enter the email and password of your Govee Home app.
 3. If Govee sends a code by email, enter it and select **Sign in** again.
 
@@ -428,12 +432,12 @@ the results. The preview does not send any light commands.
 
 The light preview shows what the app sends to each light: fixed colors, a LAN timeline, a
 follower's own Govee scene, or a LAN effect (animated on screen). It shows the app's output,
-not live readings from the lights. To use a LAN effect, select it in **Group settings → Follower lights**
-or override the group setting in **Edit → Follower lights** on a playlist item.
+not live readings from the lights. To use a LAN effect, select it below the follower in **Lights**,
+or override the default in **Edit → Follower lights** on a playlist item.
 
 To try output on real lights, enable **LAN Control** for each follower in Govee Home.
-Select **Play on followers over LAN** and **Save**. Then select the scene under **Now playing**
-or on its playlist row. The app sends the **Whole light** color with Govee's LAN API (UDP
+Select **Play on followers over LAN** and **Save**. Then select the scene title at the top
+or the tile on its playlist row. The app sends the **Whole light** color with Govee's LAN API (UDP
 ports 4001-4003) at up to two changes per second. The computer must be on the same network
 as the lights. Left, center, and right are for preview only in this version.
 A follower with a LAN effect or its own Govee scene ignores the timeline, from the item or
@@ -473,6 +477,7 @@ edits apply the next time the scene starts.
 | `account.py`, `lights.py` | Read segment counts from the Govee account, save corrections, and test a light |
 | `animation.py`, `captures.py` | Analyze media and locate saved clips |
 | `static/app.js`, `static/js/`, `static/css/` | Connect the dashboard to native browser modules and styles. No build step is required. |
+| `static/fonts/` | The Figtree font and its license (SIL Open Font License) |
 | `deploy/govee-app.service` | systemd user service template for Linux |
 
 `GET /api/state` returns the configuration and playback status. Send the returned `version`

@@ -55,6 +55,7 @@ class GroupShow:
         self.error = None
         self.animation = None
         self.effects = None
+        self.lan_missing = []
         self.add_event("Ready")
 
     def start(self):
@@ -172,14 +173,14 @@ class GroupShow:
                     followers.append(dev)
         timeline = step.get("timeline") if config.LAN_ANIMATION_ENABLED and step.get("lan_playback") else None
         lan_wanted = [dev for dev in followers if timeline or dev["device"] in own_effects]
-        found = set()
+        found, missing = set(), []
         if lan_wanted:
             found, error = self.hub.lan.discover((dev["device"] for dev in lan_wanted), self.interrupt)
             if self.interrupt.is_set():
                 return False
-            missing = [dev["deviceName"] for dev in lan_wanted if dev["device"].upper() not in found]
+            missing = [dev for dev in lan_wanted if dev["device"].upper() not in found]
             if missing:
-                self.add_event(f"Fixed palette for {', '.join(missing)}. "
+                self.add_event(f"Fixed palette for {', '.join(dev['deviceName'] for dev in missing)}. "
                                f"{error or 'Not found on the LAN; check LAN Control.'}", "error")
         effect_targets = {dev["device"]: (own_effects[dev["device"]], segment_count(dev)) for dev in followers
                           if dev["device"] in own_effects and dev["device"].upper() in found}
@@ -229,6 +230,7 @@ class GroupShow:
             self.waiting_until = None
             self.error = None
             self.retries = 0
+            self.lan_missing = [dev["device"] for dev in missing]
             started = time.monotonic()
             if targets:
                 self.animation = {"timeline": timeline, "started": started, "next": started,
@@ -606,6 +608,7 @@ class GroupShow:
                 "effects": ({"targets": {f: effect for f, (effect, _) in self.effects["targets"].items()},
                              "elapsed": time.monotonic() - self.effects["started"],
                              "failed": sorted(self.effects["failed"])} if self.effects else None),
+                "lan_missing": self.lan_missing,
                 "events": list(self.events)[:25],
             }
             if compact:

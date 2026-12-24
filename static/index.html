@@ -5,27 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Light Shows</title>
   <link rel="icon" type="image/svg+xml" href="/light-shows.svg">
-  <meta name="theme-color" content="#0d111b">
+  <meta name="theme-color" content="#0f1631">
   <script>
     try { document.documentElement.dataset.theme = localStorage.getItem("theme") === "light" ? "light" : "dark"; }
     catch { document.documentElement.dataset.theme = "dark"; }
   </script>
-  <link rel="stylesheet" href="/css/themes.css">
-  <link rel="stylesheet" href="/css/controls.css">
-  <link rel="stylesheet" href="/css/editor.css">
-  <link rel="stylesheet" href="/app.css?v=30">
+  <link rel="preload" href="/fonts/figtree.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/css/themes.css?v=31">
+  <link rel="stylesheet" href="/css/controls.css?v=31">
+  <link rel="stylesheet" href="/css/editor.css?v=31">
+  <link rel="stylesheet" href="/app.css?v=31">
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <img class="brand-mark" src="/light-shows.svg" width="38" height="38" alt="">
-      <div>
-        <h1>Light Shows</h1>
-        <p class="muted">Synced Govee playlists</p>
-      </div>
+      <h1>Light Shows</h1>
     </div>
     <div class="topbar-status">
-      <span id="simulation" class="pill pill-paused" hidden>Simulated lights</span>
+      <span id="simulation" class="tag" hidden>Simulated lights</span>
       <span id="usage" class="usage muted small" title="Govee allows about 10,000 API calls each day"></span>
       <button id="theme-toggle" class="theme-toggle" type="button" role="switch" aria-checked="true" aria-label="Dark mode">
         <span class="theme-knob" aria-hidden="true">
@@ -47,8 +45,9 @@
   <nav class="tabs-bar" aria-label="Groups" hidden>
     <div id="tabs" class="tabs"></div>
     <details class="group-options">
-      <summary class="btn btn-small">Group options
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 7 6 6 6-6z"/></svg>
+      <summary class="btn btn-quiet">
+        <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>
+        <span>Group options</span>
       </summary>
       <div class="group-menu">
         <button id="btn-edit-group" class="btn btn-quiet">Edit group</button>
@@ -65,63 +64,44 @@
   </section>
 
   <main id="group-view" class="layout" hidden>
-    <section class="card now" aria-labelledby="now-title">
-      <div class="card-head">
-        <h2 id="now-title" class="eyebrow">Now playing</h2>
-        <span id="status-pill" class="pill">—</span>
+    <section class="now" aria-labelledby="status">
+      <div class="now-text">
+        <h2 id="status" class="status"></h2>
+        <div class="scene-picker">
+          <span id="scene-title" class="scene-title" aria-hidden="true"></span>
+          <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          <select id="scene-name" aria-label="Play a playlist scene"><option value="">Nothing playing</option></select>
+        </div>
+        <div id="next-up"></div>
       </div>
-      <div class="now-scene">
-        <select id="scene-name" class="scene-name scene-select" aria-label="Play a playlist scene">
-          <option value="">Nothing playing</option>
-        </select>
-        <div id="scene-swatches" class="swatches large"></div>
-      </div>
-      <div id="next-up" class="muted"></div>
       <div class="progress" aria-hidden="true"><div id="progress-bar" class="progress-bar"></div></div>
-      <div class="progress-meta small muted">
-        <span id="elapsed">—</span>
-        <span id="remaining">—</span>
-      </div>
+      <div class="progress-meta"><span id="elapsed"></span><span id="remaining"></span></div>
       <div class="controls">
-        <button id="btn-prev" class="btn btn-icon" title="Previous scene" aria-label="Previous scene">
-          <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg>
+        <button id="btn-prev" title="Previous scene" aria-label="Previous scene">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 5h2.2v14H5.5zM19 5v14L8.8 12z"/></svg>
         </button>
-        <button id="btn-main" class="btn btn-primary">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3v14l11-7z"/></svg>
+        <button id="btn-main">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path/></svg>
           <span>Start show</span>
         </button>
-        <button id="btn-next" class="btn btn-icon" title="Next scene" aria-label="Next scene">
-          <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5l11 7-11 7z"/></svg>
+        <button id="btn-next" title="Next scene" aria-label="Next scene">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.3 5h2.2v14h-2.2zM5 5l10.2 7L5 19z"/></svg>
         </button>
-        <button id="btn-stop" class="btn btn-ghost-danger">Stop &amp; lights off</button>
+        <button id="btn-stop" title="Stop the show and turn off the lights">
+          <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v8M7 6.8a7.5 7.5 0 1 0 10 0"/></svg>
+          Lights off
+        </button>
       </div>
       <div id="notice" class="notice" role="status" hidden></div>
     </section>
 
-    <section class="card preview" aria-labelledby="preview-title">
-      <div class="card-head">
-        <h2 id="preview-title" class="eyebrow">Light preview</h2>
-        <button id="btn-details" class="btn btn-small btn-quiet" aria-expanded="false" aria-controls="preview-details">Details</button>
-      </div>
-      <div class="device-head lead">
-        <span class="device-name"><span id="leader-name">—</span> <span class="tag">Lead</span></span>
-        <span id="leader-state" class="dot-label">—</span>
-      </div>
-      <div id="followers"></div>
-      <div id="preview-details" class="muted small" hidden>
-        <p id="leader-scene"></p>
-        <p id="preview-note"></p>
-        <p id="strand-note" hidden>Each icicle represents one control segment, not one physical strand.</p>
-      </div>
-    </section>
-
     <section class="card playlist" aria-labelledby="playlist-title">
       <div class="card-head">
-        <h2 id="playlist-title" class="eyebrow">Playlist <span id="playlist-count"></span></h2>
+        <h2 id="playlist-title" class="card-title">Playlist <span id="playlist-count" class="muted"></span></h2>
         <div class="head-actions">
-          <button id="btn-capture-all" class="btn btn-small btn-quiet" hidden>Colors from video</button>
-          <button id="btn-add-scene" class="btn btn-small" aria-expanded="false" aria-controls="add-panel">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>Add scene
+          <button id="btn-capture-all" class="btn btn-quiet" hidden>Colors from video</button>
+          <button id="btn-add-scene" class="btn" aria-expanded="false" aria-controls="add-panel">
+            <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add scene
           </button>
         </div>
       </div>
@@ -135,9 +115,24 @@
     </section>
 
     <aside class="side">
+      <section class="card lights" aria-labelledby="lights-card-title">
+        <div class="card-head">
+          <h2 id="lights-card-title" class="card-title">Lights</h2>
+          <button type="button" id="btn-lights" class="btn btn-quiet" hidden>Light details</button>
+        </div>
+        <div class="light lead">
+          <div class="light-head">
+            <span class="light-name"><span id="leader-name">—</span> <span class="tag">Lead</span></span>
+            <span id="leader-state" class="dot-label">—</span>
+          </div>
+          <p id="leader-scene" class="muted small"></p>
+        </div>
+        <div id="followers"></div>
+        <p id="preview-note" class="muted small"></p>
+      </section>
+
       <section class="card settings" aria-labelledby="settings-title">
-        <h2 id="settings-title" class="eyebrow">Group settings</h2>
-        <p class="muted small">Changes save automatically. Scenes can override length and follower settings.</p>
+        <div class="card-head"><h2 id="settings-title" class="card-title">Group settings</h2></div>
         <label class="field toggle-row">
           <span class="label">Scene length</span>
           <select id="duration" class="select"></select>
@@ -149,15 +144,10 @@
           </span>
           <input id="follow" type="checkbox" class="switch">
         </label>
-        <div id="follower-defaults-field" class="field" hidden>
-          <span class="label">Follower lights</span>
-          <div id="follower-defaults" class="follower-scenes follower-defaults"></div>
-          <button type="button" id="btn-lights" class="btn btn-small" hidden>Light details</button>
-        </div>
       </section>
 
       <details class="card activity">
-        <summary><span class="eyebrow">Activity</span> <span id="activity-errors" role="status" hidden></span></summary>
+        <summary><h2 class="card-title">Activity</h2> <span id="activity-errors" role="status" hidden></span></summary>
         <ul id="events" class="events"></ul>
       </details>
     </aside>
@@ -260,29 +250,25 @@
 
   <template id="row-template">
     <li class="row">
-      <div class="row-main">
-        <button type="button" class="act-reorder" title="Drag to reorder or use the up and down arrow keys" aria-keyshortcuts="ArrowUp ArrowDown">
-          <svg class="grip" viewBox="0 0 12 20" aria-hidden="true">
-            <circle cx="3" cy="4" r="1.6"/><circle cx="9" cy="4" r="1.6"/>
-            <circle cx="3" cy="10" r="1.6"/><circle cx="9" cy="10" r="1.6"/>
-            <circle cx="3" cy="16" r="1.6"/><circle cx="9" cy="16" r="1.6"/>
-          </svg>
-          <span class="row-num" aria-hidden="true"></span>
-          <svg class="equalizer" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8v4m6-9v14m6-11v8"/></svg>
+      <button type="button" class="act-reorder" title="Drag to reorder or use the up and down arrow keys" aria-keyshortcuts="ArrowUp ArrowDown">
+        <svg viewBox="0 0 12 20" aria-hidden="true">
+          <circle cx="3" cy="4" r="1.6"/><circle cx="9" cy="4" r="1.6"/>
+          <circle cx="3" cy="10" r="1.6"/><circle cx="9" cy="10" r="1.6"/>
+          <circle cx="3" cy="16" r="1.6"/><circle cx="9" cy="16" r="1.6"/>
+        </svg>
+      </button>
+      <button type="button" class="tile act-play" title="Play this scene now">
+        <span>
+          <svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12.5-7.5z"/></svg>
+          <svg class="equalizer" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="4.5" height="13" rx="1.5"/><rect x="9.75" y="2" width="4.5" height="19" rx="1.5"/><rect x="16.5" y="6" width="4.5" height="15" rx="1.5"/></svg>
+        </span>
+      </button>
+      <div class="row-text"><span class="title-text"></span><span class="row-note"></span></div>
+      <div class="row-actions">
+        <button class="btn btn-icon btn-quiet act-edit" title="Edit scene" aria-haspopup="dialog" aria-controls="editor-dialog">
+          <svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 19.5l1-4L16 5l3 3L8.5 18.5z"/></svg>
         </button>
-        <div class="row-text">
-          <div class="row-title"><span class="title-text"></span> <span class="tag tag-length" hidden></span></div>
-          <div class="swatches"></div>
-        </div>
-        <div class="row-actions">
-          <button class="btn btn-icon btn-quiet act-play" title="Play this scene now">
-            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3v14l11-7z"/></svg>
-          </button>
-          <button class="btn btn-icon btn-quiet act-edit" title="Edit scene" aria-haspopup="dialog" aria-controls="editor-dialog">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16.5V20h3.5L18 9.5 14.5 6 4 16.5zM20.7 6.8a1 1 0 0 0 0-1.4l-2.1-2.1a1 1 0 0 0-1.4 0L15.5 5 19 8.5z"/></svg>
-          </button>
-          <input type="checkbox" class="switch act-enabled" title="Include in playlist">
-        </div>
+        <input type="checkbox" class="switch act-enabled" title="Include in playlist">
       </div>
     </li>
   </template>
@@ -372,6 +358,6 @@
     </fieldset>
   </template>
 
-  <script type="module" src="/app.js?v=37"></script>
+  <script type="module" src="/app.js?v=38"></script>
 </body>
 </html>

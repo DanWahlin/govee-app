@@ -24,9 +24,16 @@ export function fmt(seconds) {
   const s = Math.max(0, Math.round(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
-export const fmtLength = (s) => (s % 3600 === 0 ? `${s / 3600}h` : s % 60 === 0 ? `${s / 60}m` : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`);
+export const fmtLength = (s) => [[Math.floor(s / 3600), "hr"], [Math.floor(s / 60) % 60, "min"], [s % 60, "sec"]]
+  .filter(([n]) => n).map(([n, unit]) => `${n} ${unit}`).join(" ");
 export const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 export const swatches = (colors) => colors.map((c) => `<span class="swatch" style="background:${c};color:${c}"></span>`).join("");
+// One soft-edged band for each color.
+export function paletteGradient(colors) {
+  const width = 100 / colors.length;
+  const stops = colors.map((c, i) => `${c} ${i ? i * width + 4 : 0}% ${i < colors.length - 1 ? (i + 1) * width - 4 : 100}%`);
+  return `linear-gradient(125deg in oklab, ${stops.join(", ")})`;
+}
 export const labeledSwatches = (colors) => colors.map((c) =>
   `<span class="swatch" role="img" aria-label="${c}" title="${c}" style="background:${c}"></span>`).join("");
 export const sceneKey = (s) => `${s.kind}:${JSON.stringify(s.value)}`;

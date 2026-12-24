@@ -72,10 +72,11 @@ def make_handler(hub):
             file = (STATIC / name).resolve()
             if STATIC not in file.parents or not file.is_file():
                 return self.send_error(HTTPStatus.NOT_FOUND)
-            types = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".svg": "image/svg+xml"}
+            types = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+                     ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".woff2": "font/woff2"}
             body = file.read_bytes()
             self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", types.get(file.suffix, "application/octet-stream") + "; charset=utf-8")
+            self.send_header("Content-Type", types.get(file.suffix, "application/octet-stream"))
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()

@@ -1,4 +1,4 @@
-import { $, feedback, fmtLength, swatches, sceneKey, sceneOptions, togglePanel } from "./ui.js";
+import { $, feedback, fmtLength, paletteGradient, sceneKey, sceneOptions, togglePanel } from "./ui.js";
 import { data, selectedId, group } from "./state.js";
 import { command, savePlaylist, busy, scenesFor } from "./api.js";
 import { openEditor } from "./scene-editor.js";
@@ -33,9 +33,17 @@ async function renderSceneOptions(g) {
   }
 }
 
+function playlistSummary(g) {
+  const enabled = g.playlist.filter((item) => item.enabled);
+  if (!enabled.length) return g.playlist.length ? `0 of ${g.playlist.length} scenes` : "";
+  const total = enabled.reduce((sum, item) => sum + (item.length_seconds || g.step_seconds), 0);
+  const count = enabled.length < g.playlist.length ? `${enabled.length} of ${g.playlist.length}` : enabled.length;
+  return `${count} scene${g.playlist.length === 1 ? "" : "s"}, ${fmtLength(total)}`;
+}
+
 export function renderPlaylist(g) {
   renderSceneOptions(g);
-  $("#playlist-count").textContent = `· ${g.playlist.length}`;
+  $("#playlist-count").textContent = playlistSummary(g);
   $("#btn-capture-all").hidden = !data.animation_prototype || !g.playlist.length
     || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined";
   const key = `${g.id}:${g.revision}`;
@@ -53,7 +61,6 @@ export function renderPlaylist(g) {
   g.playlist.forEach((item, i) => {
     const row = tpl.content.firstElementChild.cloneNode(true);
     row.classList.toggle("disabled", !item.enabled);
-    row.querySelector(".row-num").textContent = i + 1;
     const handle = row.querySelector(".act-reorder");
     handle.disabled = g.playlist.length < 2;
     handle.setAttribute("aria-label", `Reorder ${item.name}, ${i + 1} of ${g.playlist.length}`);
@@ -71,13 +78,8 @@ export function renderPlaylist(g) {
       if (!e.detail) feedback("Use the up or down arrow key to move this scene.");
     });
     row.querySelector(".title-text").textContent = item.name;
-    if (item.length_seconds) {
-      const length = row.querySelector(".tag-length");
-      length.hidden = false;
-      length.textContent = fmtLength(item.length_seconds);
-      length.title = "This item's scene length";
-    }
-    row.querySelector(".swatches").innerHTML = swatches(item.colors);
+    row.dataset.length = fmtLength(item.length_seconds || g.step_seconds);
+    row.querySelector(".row-note").textContent = row.dataset.length;
     const enabled = row.querySelector(".act-enabled");
     enabled.setAttribute("aria-label", `Include ${item.name} in playlist`);
     enabled.checked = item.enabled;
@@ -91,6 +93,7 @@ export function renderPlaylist(g) {
     });
     const play = row.querySelector(".act-play");
     play.setAttribute("aria-label", `Play ${item.name}`);
+    play.style.backgroundImage = paletteGradient(item.colors);
     play.addEventListener("click", () => command("goto", { item_id: item.id, index: i }));
     const edit = row.querySelector(".act-edit");
     edit.setAttribute("aria-label", `Edit ${item.name}`);
@@ -103,11 +106,17 @@ export function renderPlaylist(g) {
 function markCurrentScene(g) {
   const current = g.status !== "idle" && g.index != null ? $("#playlist").children[g.index] : null;
   const previous = $("#playlist .current");
-  if (current === previous) return;
-  previous?.classList.remove("current");
-  previous?.removeAttribute("aria-current");
-  current?.classList.add("current");
-  current?.setAttribute("aria-current", "true");
+  if (previous && previous !== current) {
+    previous.classList.remove("current", "paused");
+    previous.removeAttribute("aria-current");
+    previous.querySelector(".row-note").textContent = previous.dataset.length;
+  }
+  if (!current) return;
+  const paused = g.status === "paused";
+  current.classList.add("current");
+  current.classList.toggle("paused", paused);
+  current.setAttribute("aria-current", "true");
+  current.querySelector(".row-note").textContent = paused ? "Paused" : "Playing now";
 }
 
 async function moveScene(from, to) {

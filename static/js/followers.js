@@ -48,7 +48,7 @@ export function updateFollowerDefault(select, defaults) {
 
 // A follower choice is "fixed", "effect:<key>", or "scene:<index in scenesFor(follower)>".
 // `choices` holds follower_scenes, follower_effects, and, for an item, follower_fixed.
-function followerSelect(f, choices, onChange) {
+function followerSelect(f, choices, onChange, labelText = f.name) {
   const isItem = !!choices.follower_fixed;
   const row = document.createElement("div");
   row.className = "follower-choice";
@@ -63,7 +63,7 @@ function followerSelect(f, choices, onChange) {
   help.className = "follower-help muted small";
   help.id = `follower-help-${isItem ? "item" : "settings"}-${encodeURIComponent(f.id)}`;
   select.setAttribute("aria-describedby", help.id);
-  label.append(Object.assign(document.createElement("span"), { textContent: f.name }), select);
+  label.append(Object.assign(document.createElement("span"), { textContent: labelText }), select);
   row.append(label, help);
   scenesFor(f.id).then((scenes) => {
     const own = Object.entries(data.follower_effects || {}).filter(([key]) => f.effects?.includes(key));
@@ -105,23 +105,27 @@ function setFollowerChoice(choices, id, value, scenes) {
   else if (value.startsWith("scene:")) choices.follower_scenes[id] = scenes[Number(value.slice(6))];
 }
 
+// Fills the slots that renderLights() makes for each follower.
 export function renderFollowerDefaults(g, reset = false) {
-  const panel = $("#follower-defaults");
-  $("#follower-defaults-field").hidden = !g.followers.length;
-  const key = JSON.stringify([g.id, g.followers, g.follower_defaults]);
-  if (!reset && panel.dataset.key === key) return;
-  const focused = panel.contains(document.activeElement) ? document.activeElement.dataset.followerId : null;
-  panel.dataset.key = key;
-  panel.innerHTML = "";
-  const d = g.follower_defaults || {};
-  g.followers.forEach((f) => {
-    const row = followerSelect(f, d, (value, scenes) => {
-      const choices = { follower_scenes: { ...d.follower_scenes }, follower_effects: { ...d.follower_effects } };
+  const defaults = g.follower_defaults || {};
+  const slots = document.querySelectorAll("#followers .follower-default");
+  g.followers.forEach((f, i) => {
+    const slot = slots[i];
+    const key = JSON.stringify([g.id, f, defaults.follower_scenes?.[f.id], defaults.follower_effects?.[f.id]]);
+    if (!reset && slot.dataset.key === key) return;
+    const focused = slot.contains(document.activeElement);
+    slot.dataset.key = key;
+    const row = followerSelect(f, defaults, (value, scenes) => {
+      const saved = group().follower_defaults;
+      const choices = { follower_scenes: { ...saved?.follower_scenes }, follower_effects: { ...saved?.follower_effects } };
       setFollowerChoice(choices, f.id, value, scenes);
       saveSetting(choices);
-    });
-    panel.append(row);
-    if (f.id === focused) queueMicrotask(() => row.querySelector("select").focus({ preventScroll: true }));
+    }, "Group default");
+    const select = row.querySelector("select");
+    select.setAttribute("aria-label", `Default for ${f.name}`);
+    slot.replaceChildren(row);
+    // The select is disabled until its scenes load.
+    if (focused) scenesFor(f.id).then(() => select.focus({ preventScroll: true })).catch(() => {});
   });
 }
 

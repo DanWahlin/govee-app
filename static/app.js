@@ -1,4 +1,4 @@
-import { $, feedback, fmt, escapeHtml, swatches, showNotice, lengthOptions, togglePanel } from "./js/ui.js";
+import { $, feedback, fmt, escapeHtml, showNotice, lengthOptions, togglePanel } from "./js/ui.js";
 import { data, receivedAt, selectedId, editing, connected, group, setSelection, setOnline, setSnapshot } from "./js/state.js";
 import { api, command, busy, requestVersion, connectApi } from "./js/api.js";
 import { renderLights, updatePreview } from "./js/light-preview.js";
@@ -9,6 +9,7 @@ import { renderLightDetails } from "./js/lights.js";
 import "./js/groups.js";
 import "./js/theme.js";
 
+const STATUS_TEXT = { playing: "Playing", paused: "Paused", idle: "Stopped" };
 let pendingScene = null;
 
 function nextEnabled(g, index) {
@@ -54,7 +55,7 @@ function render() {
   const g = group();
   $("#upgrade-notice").hidden = !g || g.revision !== undefined;
   $(".playlist").inert = !!g && g.revision === undefined;
-  $(".settings").inert = $(".playlist").inert;
+  $(".settings").inert = $(".lights").inert = $(".playlist").inert;
   $(".group-options").inert = $(".playlist").inert;
   $(".tabs-bar").hidden = !g;
   $("#empty").hidden = !!g;
@@ -62,18 +63,19 @@ function render() {
   if (!g) return;
 
   const active = g.status !== "idle";
-  const current = g.current;
-  const pill = $("#status-pill");
-  pill.className = "pill " + (g.error ? "pill-error" : g.status === "playing" ? "pill-playing" : g.status === "paused" ? "pill-paused" : "");
-  pill.textContent = g.error ? "Error" : { playing: "Playing", paused: "Paused", idle: "Idle" }[g.status];
+  const status = $("#status");
+  const statusText = g.error ? "Error" : g.status === "playing" ? "Now playing" : STATUS_TEXT[g.status];
+  status.className = `status ${g.error ? "error" : g.status}`;
+  if (status.textContent !== statusText) status.textContent = statusText;
 
   renderScenePicker(g);
-  $("#scene-swatches").innerHTML = active && current ? swatches(current.colors) : "";
   const nextIdx = nextEnabled(g, g.index);
-  $("#next-up").textContent = active && nextIdx != null && nextIdx !== g.index ? `Next: ${g.playlist[nextIdx].name}` : "";
+  $("#next-up").textContent = active ? (nextIdx != null && nextIdx !== g.index ? `Next: ${g.playlist[nextIdx].name}` : "")
+    : nextIdx == null ? "Add or turn on a scene in the playlist."
+    : g.follow_schedule ? "Starts when the lead light next turns on." : "Select a scene or start the show.";
 
   $("#btn-main span").textContent = g.status === "playing" ? "Pause" : g.status === "paused" ? "Resume" : "Start show";
-  $("#btn-main path").setAttribute("d", g.status === "playing" ? "M4 3h4v14H4zm8 0h4v14h-4z" : "M5 3v14l11-7z");
+  $("#btn-main path").setAttribute("d", g.status === "playing" ? "M6 4.5h4.2v15H6zm7.8 0H18v15h-4.2z" : "M7 4v16l13-8z");
   $("#btn-prev").disabled = $("#btn-next").disabled = nextIdx == null;
   $("#btn-main").disabled = nextIdx == null && !active;
   $("#btn-stop").disabled = !active && g.leader.power !== 1;
@@ -111,6 +113,7 @@ function renderScenePicker(g) {
   const pending = pendingScene?.groupId === g.id;
   picker.disabled = !g.playlist.length || pending;
   picker.value = pending ? pendingScene.index : g.current && g.status !== "idle" ? String(g.index) : "";
+  $("#scene-title").textContent = g.playlist[picker.value]?.name || "Nothing playing";
 }
 
 function renderTabs() {
@@ -123,7 +126,7 @@ function renderTabs() {
     const b = document.createElement("button");
     b.className = "tab";
     b.setAttribute("aria-pressed", String(g.id === selectedId));
-    b.innerHTML = `<i class="dot ${g.status === "playing" ? "on" : g.status === "paused" ? "paused" : ""}"></i>${escapeHtml(g.name)}`;
+    b.innerHTML = `<i class="dot ${g.status === "playing" ? "on" : g.status === "paused" ? "paused" : ""}"></i><span>${escapeHtml(g.name)}</span> <span class="tab-status">${STATUS_TEXT[g.status]}</span>`;
     b.addEventListener("click", () => {
       if (g.id === selectedId || !canDiscardEdits()) return;
       selectGroup(g.id);
@@ -158,8 +161,8 @@ function tick() {
   }
   const total = g.length || g.step_seconds;
   const active = g.status !== "idle" && remaining != null;
-  $("#remaining").textContent = active ? `${fmt(remaining)} left` : "—";
-  $("#elapsed").textContent = active ? fmt(Math.max(0, total - remaining)) : "—";
+  $("#remaining").textContent = active ? `${fmt(remaining)} left` : "";
+  $("#elapsed").textContent = active ? fmt(Math.max(0, total - remaining)) : "";
   $("#progress-bar").style.width = active ? `${Math.max(0, ((total - remaining) / total) * 100)}%` : "0%";
 }
 
@@ -187,7 +190,7 @@ function setConnected(online) {
   if (editing) updateEditor(group());
   if (reconnecting) {
     feedback("Reconnected.");
-    if ($("#follower-defaults select:disabled")) $("#follower-defaults").dataset.key = "";
+    for (const slot of document.querySelectorAll("#followers .follower-default:has(select:disabled)")) slot.dataset.key = "";
     if (editing && $(".editor .follower-choice select:disabled")) buildEditor();
   }
 }
@@ -226,12 +229,6 @@ $("#scene-name").addEventListener("change", async (e) => {
 $("#btn-prev").addEventListener("click", () => command("prev"));
 $("#btn-next").addEventListener("click", () => command("next"));
 $("#btn-stop").addEventListener("click", () => command("stop"));
-
-$("#btn-details").addEventListener("click", (e) => {
-  const open = $("#preview-details").hidden;
-  togglePanel(e.currentTarget, open);
-  e.currentTarget.textContent = open ? "Hide details" : "Details";
-});
 
 document.addEventListener("click", (e) => {
   if (!e.target.closest(".group-options")) $(".group-options").open = false;

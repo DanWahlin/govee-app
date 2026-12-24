@@ -469,11 +469,46 @@ class DashboardTests(unittest.TestCase):
         expect(dialog.get_by_role("button", name="Sign in to Govee")).to_be_visible()
         self.assertFalse(self.hub.details.account.signed_in)
 
+    def test_tile_plays_a_scene_and_marks_its_row(self):
+        from playwright.sync_api import expect
+
+        self.page.request.post(f"{self.base}/api/groups/{self.show.id}", data={
+            "revision": self.show.cfg["revision"], "playlist": [sample_playlist()[0] for _ in range(2)]})
+        rows = self.page.locator(".row")
+        expect(rows).to_have_count(2)
+        notes = self.page.locator(".row-note")
+        length = notes.first.inner_text()
+        rows.nth(0).locator(".act-play").click()
+        expect(notes.nth(0)).to_have_text("Playing now")
+        rows.nth(1).locator(".act-play").click()
+        expect(notes.nth(1)).to_have_text("Playing now")
+        expect(notes.nth(0)).to_have_text(length)
+        expect(self.page.locator(".row[aria-current]")).to_have_count(1)
+        self.page.locator("#btn-main").click()
+        expect(self.page.locator("#status")).to_have_text("Paused")
+        expect(notes.nth(1)).to_have_text("Paused")
+
+    def test_light_not_found_on_the_lan_is_not_blamed_on_the_scene(self):
+        from playwright.sync_api import expect
+
+        self.hub.lan.found.discard(PERMANENT)
+        self.page.request.post(f"{self.base}/api/groups/{self.show.id}", data={
+            "revision": self.show.cfg["revision"], "follower_effects": {PERMANENT: "mix"}})
+        self.page.locator(".act-play").first.click()
+        note = self.page.locator("#followers .follower").nth(1).locator(".live")
+        expect(note).to_have_text("Not found on the LAN. Uses fixed colors.")
+
     def test_group_defaults_apply_without_saving_item_overrides(self):
         from playwright.sync_api import expect
 
-        self.page.locator("#follower-defaults select").first.select_option("effect:blocks-mix")
+        icicles = self.page.locator("#followers .follower").first
+        choice = icicles.get_by_label("Default for Demo icicles")
+        expect(choice).to_be_enabled()
+        choice.focus()
+        choice.select_option("effect:blocks-mix")
         expect(self.page.locator("#feedback")).to_have_text("Group settings saved.")
+        expect(choice).to_be_focused()
+        self.assertEqual(self.show.cfg["follower_effects"], {ICICLES: "blocks-mix"})
         self.page.locator(".act-edit").first.click()
         editor = self.page.get_by_role("dialog", name="Color sweep")
         expect(editor.locator(".follower-help").first).to_contain_text("4.5 seconds")
