@@ -8,7 +8,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 h1, h2, h3, h4 { margin: 0; font-weight: 700; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button, summary, select, input { touch-action: manipulation; }
 input { accent-color: var(--fill); }
@@ -31,6 +31,45 @@ button:disabled, select:disabled, .switch:disabled { opacity: .5; cursor: defaul
 .topbar-status { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 12px; }
 .usage { font-variant-numeric: tabular-nums; }
 .usage.warn { color: var(--amber); }
+
+.gif-builder { width: min(580px, calc(100vw - 32px)); }
+.gif-builder form { display: grid; gap: 18px; padding-inline: clamp(16px, 5vw, 24px); }
+.gif-builder .dialog-head, .gif-builder .field, .gif-builder p { margin: 0; }
+.gif-builder .field { display: grid; gap: 6px; min-width: 0; }
+#diy-gif-prompt { display: block; height: auto; padding-block: 10px; resize: vertical; }
+#diy-gif-seconds { max-width: 200px; }
+.gif-reference {
+  display: grid; gap: 8px; padding: 14px; min-width: 0; border-radius: 12px;
+  border: 1px solid var(--line-2); background: var(--inset);
+}
+.gif-reference label { font-weight: 700; }
+.gif-optional { font-weight: 500; }
+.gif-file-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#diy-gif-reference {
+  flex: 1 1 220px; width: 100%; min-width: 0; padding: 5px;
+  border: 1px solid var(--line-2); border-radius: 10px; background: var(--card); cursor: pointer;
+}
+#diy-gif-reference::file-selector-button {
+  margin-inline-end: 8px; padding: 6px 10px; border: 0; border-radius: 6px;
+  background: var(--selected); color: var(--text); font: inherit; cursor: pointer;
+}
+.gif-footer .dialog-actions { margin-top: 10px; }
+#diy-gif-status:not(:empty) { margin-top: 10px; }
+#diy-gif-result { display: grid; gap: 8px; justify-items: start; border-top: 1px solid var(--line); padding-top: 16px; }
+.gif-saved-key {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 16px; padding: 10px 12px; border: 1px solid var(--line-2);
+  border-radius: 10px; background: var(--inset);
+}
+.gif-saved-key p { margin: 3px 0 0; }
+.gif-net { width: 100%; background: #161616; border: 1px solid var(--line); }
+.gif-net img {
+  display: block; width: 100%; aspect-ratio: 40 / 12;
+  image-rendering: pixelated;
+  mask-image: radial-gradient(circle closest-side, #000 68%, transparent 90%);
+  mask-size: calc(100% / 40) calc(100% / 12);
+}
+
 .tabs { position: relative; display: flex; gap: 6px; min-width: 0; overflow-x: auto; padding: 4px; margin: -4px; }
 .tab {
   display: inline-flex; flex: none; max-width: 100%; align-items: center; gap: 9px; min-height: 44px; padding: 0 16px;

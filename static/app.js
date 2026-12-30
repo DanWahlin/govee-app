@@ -9,6 +9,7 @@ import { renderLightDetails } from "./js/lights.js";
 import { renderPlaylistPicker } from "./js/playlists.js";
 import "./js/groups.js";
 import "./js/theme.js";
+import "./js/diy-gif.js";
 
 const STATUS_TEXT = { playing: "Playing", paused: "Paused", idle: "Stopped" };
 let pendingScene = null;

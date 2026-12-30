@@ -1,6 +1,7 @@
 """Browser regression tests. Use a temporary playlist and simulated lights only."""
 import datetime
 from importlib.util import find_spec
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import app
+import diy_gif
 from account import Account
 from test_animation import ICICLES, PERMANENT, GoveeAccount, sample_playlist, tabletop_hub
 
@@ -28,6 +30,7 @@ class DashboardTests(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch("captures.CAPTURES", folder / "captures"))
+        self.enterContext(patch("diy_gif.SETTINGS_PATH", folder / "gif-provider.json"))
         self.hub = tabletop_hub(folder / "config.json")
         self.show = next(iter(self.hub.shows.values()))
         self.addCleanup(self.show.close)
@@ -40,6 +43,119 @@ class DashboardTests(unittest.TestCase):
         self.base = f"http://127.0.0.1:{server.server_port}"
         self.page.goto(self.base)
         self.page.locator(".row").first.wait_for()
+
+    def test_gif_builder_previews_and_downloads_the_same_gif(self):
+        from PIL import Image
+        from playwright.sync_api import expect
+
+        design = {"palette": ["#FF0000"], "layers": [
+            {"x": 4, "y": 2, "motion": "left", "rows": ["11"]},
+        ]}
+        self.page.get_by_role("button", name="GIF builder").click()
+        self.page.get_by_label("Animation prompt").fill("Red train moves left")
+        self.page.get_by_label("Loop length").select_option("7")
+        with patch.dict(os.environ, OPENAI_API_KEY="test-key"), \
+                patch("diy_gif._request_design", return_value=design) as request:
+            with self.page.expect_response("**/api/diy-gif") as pending:
+                self.page.get_by_role("button", name="Generate GIF").click()
+            generated = pending.value.body()
+            request.assert_called_once_with("Red train moves left", diy_gif.provider_settings(), (), ())
+        expect(self.page.locator("#diy-gif-status")).to_have_text("GIF ready.")
+        preview = self.page.locator("#diy-gif-preview")
+        self.assertEqual(preview.evaluate("async image => { await image.decode(); return image.naturalWidth; }"), 40)
+        link = self.page.get_by_role("link", name="Download GIF")
+        self.assertEqual(preview.get_attribute("src"), link.get_attribute("href"))
+        with self.page.expect_download() as downloaded:
+            link.click()
+        file = downloaded.value.path()
+        self.assertEqual(file.read_bytes(), generated)
+        with Image.open(file) as gif:
+            self.assertEqual((gif.size, gif.n_frames), ((40, 12), 35))
+        with patch.dict(os.environ, OPENAI_API_KEY=""):
+            self.page.get_by_role("button", name="Generate GIF").click()
+            expect(self.page.locator("#diy-gif-status")).to_contain_text("Provider settings")
+        expect(link).to_be_visible()
+        self.assertEqual(preview.get_attribute("src"), link.get_attribute("href"))
+
+    def test_gif_builder_uploads_and_removes_reference(self):
+        from PIL import Image
+        from playwright.sync_api import expect
+
+        source = BytesIO()
+        Image.new("RGB", (4, 2), "red").save(source, format="GIF")
+        design = {"palette": ["#FF0000"], "layers": [
+            {"x": 4, "y": 2, "motion": "left", "rows": ["11"]},
+        ]}
+        self.page.get_by_role("button", name="GIF builder").click()
+        self.page.get_by_label("Animation prompt").fill("Change the reference colors")
+        file_input = self.page.get_by_label("Reference GIF (optional)")
+        file_input.set_input_files({"name": "reference.gif", "mimeType": "image/gif", "buffer": source.getvalue()})
+        remove = self.page.get_by_role("button", name="Remove reference")
+        expect(remove).to_be_visible()
+        with patch.dict(os.environ, OPENAI_API_KEY="test-key"), \
+                patch("diy_gif._request_design", return_value=design) as request:
+            self.page.get_by_role("button", name="Generate GIF").click()
+            expect(self.page.locator("#diy-gif-status")).to_have_text("GIF ready.")
+            samples, palette = request.call_args.args[2:]
+            self.assertEqual(palette, ["#FF0000"])
+            self.assertEqual([sample.rows for sample in samples], [("1111", "1111")])
+            with Image.open(BytesIO(samples[0].png)) as sample:
+                self.assertEqual(sample.size, (32, 16))
+                self.assertEqual(sample.getpixel((0, 0)), (255, 0, 0))
+        remove.click()
+        expect(file_input).to_have_value("")
+        expect(remove).to_be_hidden()
+
+    def test_gif_provider_settings_persist_without_returning_the_key(self):
+        from playwright.sync_api import expect
+
+        self.page.get_by_role("button", name="GIF builder").click()
+        self.page.get_by_role("button", name="Provider settings").click()
+        dialog = self.page.get_by_role("dialog", name="GIF provider settings")
+        endpoint = dialog.get_by_label("Endpoint URL")
+        expect(endpoint).not_to_have_value("")
+        endpoint.fill("https://provider.example/v1")
+        dialog.get_by_label("Model or deployment name").fill("my-deployment")
+        dialog.get_by_label("Key header").select_option("api-key")
+        key = dialog.get_by_label("API key")
+        key.fill("unit-test-secret")
+        dialog.get_by_role("button", name="Save settings").click()
+        expect(dialog.get_by_role("status")).to_have_text("Provider settings saved.")
+        expect(dialog.get_by_text("API key saved", exact=True)).to_be_visible()
+        expect(key).to_be_hidden()
+        expect(key).to_have_value("")
+        self.assertEqual(diy_gif.provider_settings().key, "unit-test-secret")
+        settings_url = self.base + "/api/diy-gif/settings"
+        response = self.page.request.get(settings_url)
+        self.assertEqual(response.json(), {"endpoint": "https://provider.example/v1", "model": "my-deployment",
+                                           "auth_header": "api-key", "has_key": True})
+        denied = self.page.request.post(settings_url, headers={"Origin": "https://other.example"}, data={})
+        self.assertEqual(denied.status, 403)
+        self.page.reload()
+        self.page.get_by_role("button", name="GIF builder").click()
+        self.page.get_by_role("button", name="Provider settings").click()
+        expect(endpoint).to_have_value("https://provider.example/v1")
+        expect(dialog.get_by_text("API key saved", exact=True)).to_be_visible()
+        expect(key).to_have_value("")
+        expect(key).not_to_have_attribute("required", "")
+        dialog.get_by_role("button", name="Replace key").click()
+        expect(key).to_be_visible()
+        expect(key).to_have_value("")
+        key.fill("not-saved")
+        dialog.get_by_role("button", name="Keep current key").click()
+        expect(key).to_be_hidden()
+        expect(key).to_have_value("")
+        endpoint.fill("https://different.example/v1")
+        expect(key).to_be_visible()
+        expect(key).to_have_attribute("required", "")
+        endpoint.fill("https://provider.example/v1")
+        expect(key).to_be_hidden()
+        dialog.get_by_label("Model or deployment name").fill("new-deployment")
+        dialog.get_by_role("button", name="Save settings").click()
+        expect(dialog.get_by_role("status")).to_have_text("Provider settings saved.")
+        self.assertEqual(diy_gif.provider_settings().model, "new-deployment")
+        self.assertEqual(diy_gif.provider_settings().key, "unit-test-secret")
+        expect(key).to_have_value("")
 
     def test_stale_browser_cannot_replace_a_newer_save(self):
         from playwright.sync_api import expect

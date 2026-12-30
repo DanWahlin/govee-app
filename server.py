@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
 import captures
+import diy_gif
 from account import AccountError
 from animation import AnalysisUnavailable, MAX_MEDIA_BYTES, analyze, save_clip
 from captures import CAPTURE_TYPES, byte_range, capture_path, item_capture, saved_capture
@@ -28,6 +29,7 @@ GZIP_MIN_BYTES = 8 * 1024
 
 def make_handler(hub):
     analysis_slot = threading.BoundedSemaphore()
+    gif_slot = threading.BoundedSemaphore()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -45,11 +47,11 @@ def make_handler(hub):
             self.end_headers()
             self.wfile.write(body)
 
-        def read_json(self):
+        def read_json(self, max_bytes=8 * 1024 * 1024):
             if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                 raise ValueError("Use application/json")
             length = int(self.headers.get("Content-Length") or 0)
-            if not 0 <= length <= 8 * 1024 * 1024:
+            if not 0 <= length <= max_bytes:
                 raise ValueError("Request is too large")
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
@@ -61,6 +63,8 @@ def make_handler(hub):
             try:
                 if url.path == "/api/state":
                     return self.send_json(hub.snapshot(self.headers.get("X-Show-Version")))
+                if url.path == "/api/diy-gif/settings":
+                    return self.gif_settings()
                 if url.path == "/api/captures":
                     return self.send_json({"saved": [item["id"] for item in hub.items() if item_capture(item)]})
                 if url.path == "/api/scenes":
@@ -131,6 +135,10 @@ def make_handler(hub):
                 return self.analyze_media(parse_qs(url.query))
             if parts == ["api", "captures", "analyze"]:
                 return self.analyze_saved(parse_qs(url.query))
+            if parts == ["api", "diy-gif"]:
+                return self.generate_gif()
+            if parts == ["api", "diy-gif", "settings"]:
+                return self.gif_settings(save=True)
             try:
                 body = self.read_json()
                 if parts == ["api", "groups"]:
@@ -193,6 +201,56 @@ def make_handler(hub):
             except (GoveeError, AccountError) as err:
                 return self.send_json({"error": str(err)}, HTTPStatus.BAD_GATEWAY)
             self.send_json(hub.snapshot())
+
+        def gif_settings(self, save=False):
+            host = self.headers.get("Host", "")
+            try:
+                address = urlparse(f"//{host}")
+                local = (self.client_address[0] in diy_gif.LOOPBACK_HOSTS
+                         and address.hostname in diy_gif.LOOPBACK_HOSTS and address.netloc == host
+                         and address.username is None)
+            except ValueError:
+                local = False
+            if not local or self.headers.get("Origin", f"http://{host}") != f"http://{host}":
+                return self.send_json({"error": "Open Light Shows through localhost on the server to change provider settings."},
+                                      HTTPStatus.FORBIDDEN)
+            try:
+                if save:
+                    return self.send_json(diy_gif.save_provider_settings(self.read_json(max_bytes=16 * 1024)))
+                return self.send_json(diy_gif.provider_settings().public())
+            except ValueError as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.BAD_REQUEST)
+            except diy_gif.GifUnavailable as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.SERVICE_UNAVAILABLE)
+            except OSError:
+                log.error("Could not save GIF provider settings")
+                return self.send_json({"error": "Could not save provider settings on the server."},
+                                      HTTPStatus.INTERNAL_SERVER_ERROR)
+
+        def generate_gif(self):
+            if not gif_slot.acquire(blocking=False):
+                return self.send_json({"error": "A GIF is already being generated. Try again when it finishes."},
+                                      HTTPStatus.SERVICE_UNAVAILABLE)
+            try:
+                self.connection.settimeout(15)
+                body = self.read_json(max_bytes=diy_gif.MAX_REQUEST_BYTES)
+                gif = diy_gif.generate(body.get("prompt"), body.get("seconds"), body.get("reference"))
+            except TimeoutError:
+                return self.send_json({"error": "The GIF upload timed out."}, HTTPStatus.REQUEST_TIMEOUT)
+            except ValueError as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.BAD_REQUEST)
+            except diy_gif.GifUnavailable as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.SERVICE_UNAVAILABLE)
+            except diy_gif.GifProviderError as err:
+                return self.send_json({"error": str(err)}, HTTPStatus.BAD_GATEWAY)
+            finally:
+                gif_slot.release()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "image/gif")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(gif)))
+            self.end_headers()
+            self.wfile.write(gif)
 
         def analyze_saved(self, query):
             key = captures.capture_name(query)

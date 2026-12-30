@@ -429,6 +429,54 @@ The preview shows the active effect on that light. Mix palette shifts colors eve
 on the permanent lights and every 4.5 seconds on the icicles. The preview does not show
 the delay between commands to the lights.
 
+## GIF builder
+
+Select **GIF builder** in the top bar. Describe what should move, choose a 6- or 7-second
+loop, and select **Generate GIF**. The net preview plays the same file that **Download GIF**
+saves. Both settings use a 40 × 12 pixel grid and 200 ms per frame. Import the file manually
+in **DIY** in Govee Home on a light that supports GIF import. The preview does not control
+any lights or create a scene in Govee Home.
+
+To base a design on an existing animation, select a **Reference GIF** of up to 2 MiB
+and describe what to keep or change. Light Shows sends up to four sample frames,
+in playback order, to the configured AI provider. The provider needs a model that
+accepts images. Light Shows does not send the original file to the provider or save it
+on the server. The result is a new design, not an edit of the original frames.
+For effects such as a moving sprite eating dots, describe what should disappear on
+contact. Dots that disappear this way reappear at the start of the next loop.
+You can ask for two poses, such as a wing up and a wing down, as the same sprite moves.
+
+On the server, install Pillow (included in the [optional animation dependencies](#gif-video-and-camera-setup)).
+On the computer that runs Light Shows, open it through its loopback address, such as
+<http://127.0.0.1:8787>. Open **GIF builder → Provider settings**. Enter the endpoint URL,
+model or deployment name, API key, and key header. Select **Save settings**. The settings
+take effect without a restart. When the dialog shows **API key saved**, you can change the
+model without entering the key again. Select **Replace key** to enter a different key.
+Enter a key when you change the endpoint or key header. Remote dashboard
+users can generate GIFs with the saved provider but cannot change its settings. For a headless
+server, use an SSH local port forward.
+
+The app stores these shared settings in `~/.govee-app/gif-provider.json` under the account
+that runs the server, outside the project. The file is not encrypted. On macOS and Linux,
+only its owner has file access. The app does not store the key in the browser or return it
+to the browser after saving. To remove the settings, delete this file on the server.
+
+If no settings file exists, the app uses these environment variables. For a systemd
+installation, use a private `EnvironmentFile` for the service, not the repository.
+
+| Variable | Value |
+|---|---|
+| `OPENAI_API_KEY` | Required. The key for the configured provider, not necessarily OpenAI. |
+| `OPENAI_BASE_URL` | Defaults to `https://api.openai.com/v1`. Use your provider's OpenAI-compatible base URL or full `/chat/completions` URL. Use HTTPS unless the endpoint is on the server's loopback interface. |
+| `OPENAI_MODEL` | Defaults to `gpt-4.1-mini`. Set this to the model ID or deployment name for your provider. The model must be able to return the animation design as JSON. |
+| `OPENAI_API_KEY_HEADER` | Defaults to `authorization` for a bearer key. Set to `api-key` if your endpoint requires that header. |
+
+For Microsoft Foundry with Azure OpenAI, use `https://<resource>.openai.azure.com/openai/v1/`
+as the base URL, set the model to your deployment name, and use the resource key with the
+`api-key` header. The configured provider receives the prompt and can charge the API account.
+Enable this feature only if you trust everyone who can reach the dashboard. Do not include
+sensitive information in prompts.
+
 ## GIF and video timelines
 
 To turn off LAN effects and timeline playback, set `LAN_ANIMATION_ENABLED = False` in
